@@ -134,9 +134,10 @@ static void vehicle_plan_step_locked(int64_t now){
         if(soc>=vehicle_plan.target_soc){charge_plan.delivered_wh=charge_plan.target_wh;return;}
         if(fabsf(soc-vehicle_plan.last_soc)>=.1f){
             /* Anchor each changed measured SoC at the current energy counter. No double counting. */
+            charge_plan_account_energy(&charge_plan,true,energy.store.total_wh[0]);
             float remaining=vehicle_plan.capacity_kwh*(vehicle_plan.target_soc-soc)/100/vehicle_plan.efficiency;
             charge_plan.target_wh=charge_plan.delivered_wh+remaining*1000;
-            charge_plan.last_total_wh=energy.store.total_wh[0];vehicle_plan.last_soc=soc;vehicle_plan.anchor_wh=charge_plan.delivered_wh;vehicle_plan.measured_soc=true;
+            vehicle_plan.last_soc=soc;vehicle_plan.anchor_wh=charge_plan.delivered_wh;vehicle_plan.measured_soc=true;
             plan_dirty=true;plan_revision++;
         }
     }

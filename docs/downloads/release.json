@@ -1,67 +1,67 @@
 {
   "version": "1.29",
-  "build_id": "9fc2097a3c87",
+  "build_id": "931bd982f423",
   "schema": 40,
   "hardware": "ESP32-S3 N16R8 \u00b7 Shell Recharge Advanced 3.0",
   "files": [
     {
       "name": "TeeNet-1.29-ota.bin",
-      "bytes": 1720144,
-      "sha256": "43e74aa002c6c9ac705b9807f1d602269c74365161d92c21e6ca09fbfbb8aa1f"
+      "bytes": 1721024,
+      "sha256": "564aa610e9db9cf3a602dac4100402dacb90ed77a7057983b035b5aa9703e283"
     },
     {
       "name": "TeeNet-1.29-usb.zip",
-      "bytes": 1307656,
-      "sha256": "57922523fec7a4f10da9f8f8cf91e95fcfe4d656c67e5b281976c7e7b32b31c8"
+      "bytes": 1308322,
+      "sha256": "3b02345a3c556e0bea6679cff364b0981ad98440d895ea240e1175bbcd7b8ca2"
     },
     {
       "name": "TeeNet-1.29-source.zip",
-      "bytes": 3363873,
-      "sha256": "9b318efc28dfe8a2ced7c295deac72e47c3e7251e39863e85200a3f8f38c00fc"
+      "bytes": 3369155,
+      "sha256": "03b3fb2332d42e973a6f65fab1e60c478d295c7741c31a9b24193efa2dd30b4a"
     },
     {
       "name": "TeeNet-1.29-factory.bin",
       "bytes": 2236416,
-      "sha256": "8cba058d5212ef1c0eb88365ccb4bfb4691a4275ecd2d672a16cf96adfb3512f"
+      "sha256": "404271ad00516732b599e9a3346ab39adb9a824ac4e4ead838f8d9e285228a91"
     },
     {
       "name": "iobroker.teenet-0.2.1.tgz",
-      "bytes": 173849,
-      "sha256": "a6e3f5193c9703545ecd92d589aeeb41dce2160478587f31442bfc6b9269921f"
+      "bytes": 173648,
+      "sha256": "2b0ebcb0c9a1c3fd037b3c5579b25a28ec24cec4d551975bd57f52edf200f456"
     },
     {
       "name": "TeeNet-1.29-andreas-testboard-ota.bin",
-      "bytes": 1720448,
-      "sha256": "db3b1fdfbb755759589f474ca6d207c4cb3f09b761ab2d2eb06e5e33202087fe"
+      "bytes": 1721280,
+      "sha256": "4d2891609d8209d61e30e5c4ea0905b861d93288574c7f53d1e4c2ff8ff99acd"
     },
     {
       "name": "TeeNet-1.29-andreas-testboard-usb.zip",
-      "bytes": 1307384,
-      "sha256": "6ae71543c75904303f963143e20fc7ece3e6433a2091648d2d3c02ec7bda123f"
+      "bytes": 1307988,
+      "sha256": "e211daecf2f09c4ebb8bf928909917a93d44cf29af79fcd1746740dcd3051acc"
     },
     {
       "name": "TeeNet-1.29-andreas-testboard-factory.bin",
       "bytes": 2236416,
-      "sha256": "66f1f4fb53ee46bd0e06976aa00c6fbd43b0d675fa8f1cc2ec7311998de21359"
+      "sha256": "a1527267073cb4d67335e737d85068b1e700e634f3db12c0cbc7936180e061f6"
     },
     {
       "name": "TeeNet-1.29-demo.zip",
-      "bytes": 2051108,
-      "sha256": "9dcb79f34dfc35e28a89373ffe44d358847a5d4bb8eb1a08da93249b276ffa79"
+      "bytes": 2051179,
+      "sha256": "8d9f908ce1f63ad7d5e1a2338cac394a78e7059c51c1666887e649b68ef91a68"
     }
   ],
   "profiles": {
     "esp32s3-n16r8": {
       "name": "ESP32-S3 N16R8",
       "flash_mb": 16,
-      "build_id": "9fc2097a3c87",
+      "build_id": "931bd982f423",
       "ota": "TeeNet-1.29-ota.bin"
     },
     "andreas-testboard": {
       "name": "AtomS3 Lite",
       "hardware": "M5Stack AtomS3 Lite",
       "flash_mb": 8,
-      "build_id": "7e5f56a83623",
+      "build_id": "36844c7887d4",
       "ota": "TeeNet-1.29-andreas-testboard-ota.bin",
       "hardware_tested": true
     }

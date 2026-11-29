@@ -64,8 +64,8 @@ static bool terms_accepted,evcc_configuring,phase_test_active,boot_validation_pe
 static bool fault_storage_ok,phase_mqtt_allowed,phase_mqtt_known,phase_idle_inhibit,phase_gpio_ready;
 static bool relay_on[1],phase_shelly_config_ok,phase_startup,phase_link;
 static bool phase_shelly_rechecking;
-static bool wired_backup_locked(int64_t now){(void)now;return false;}
-static bool shell_decides_locked(int64_t now,float permitted){(void)now;(void)permitted;return false;}
+static bool wired_backup;
+static bool wired_backup_locked(int64_t now){(void)now;return wired_backup;}
 static unsigned phase_state,phase_test_goal,phase_mqtt_assumed,phase_candidate;
 static int64_t phase_shelly_at,phase_zero_at,phase_stop_at,phase_move_at,phase_hold_until,phase_candidate_at;
 static shelly_phase_feedback_t phase_shelly_feedback_value;
@@ -104,7 +104,7 @@ static int64_t now_ms(void){return clock_ms;}
 static uint32_t calendar(int64_t *epoch,int64_t *midnight){*epoch=1792742400;*midnight=1792713600;return clock_valid?20261023:0;}
 static int esp_wifi_get_mode(wifi_mode_t *mode){wifi_queries++;*mode=fixture_wifi_mode;return ESP_OK;}
 static int esp_wifi_sta_get_ap_info(wifi_ap_record_t *record){wifi_queries++;record->rssi=-57;return signal_valid?ESP_OK:-1;}
-static const esp_app_desc_t *esp_app_get_description(void){static const esp_app_desc_t value={{1,2,3,4}};app_description_queries++;return &value;}
+static const esp_app_desc_t *esp_app_get_description(void){static const esp_app_desc_t value={{1,2,0xab,0xff,[31]=0xe0}};app_description_queries++;return &value;}
 static size_t heap_caps_get_free_size(int flags){assert(flags==MALLOC_CAP_8BIT);heap_queries++;return 72000;}
 static size_t heap_caps_get_minimum_free_size(int flags){assert(flags==MALLOC_CAP_8BIT);heap_queries++;return 42000;}
 static size_t heap_caps_get_largest_free_block(int flags){assert(flags==MALLOC_CAP_8BIT);heap_queries++;return 32000;}
@@ -184,6 +184,7 @@ static measured_t measure(bool token,bool diagnostics,bool legacy){
     cJSON_free(serialized);cJSON_Delete(o);assert(!used&&!locks);return m;
 }
 static void fixture(unsigned scenario){
+    wired_backup=false;
     settings_defaults(&settings);expert_defaults(&expert_saved);assert(expert_activate(&expert_saved));
     clock_ms=120000;clock_valid=signal_valid=true;fixture_wifi_mode=WIFI_MODE_STA;
     settings.enabled=true;settings.mode=MODE_MANUAL;settings.manual_current_a=10;settings.vehicle_soc_enabled=settings.pv_display_enabled=true;
@@ -259,6 +260,8 @@ static void compare(const measured_t *full,const measured_t *compact,bool token)
     assert((cJSON_GetObjectItemCaseSensitive(b,"token")!=NULL)==token);
     if(token)assert(!strcmp(cJSON_GetObjectItemCaseSensitive(b,"token")->valuestring,csrf_token));
     assert(cJSON_IsBool(cJSON_GetObjectItemCaseSensitive(b,"enabled")));
+    assert(!strcmp(cJSON_GetObjectItemCaseSensitive(b,"app_elf_sha256")->valuestring,
+                   "0102abff000000000000000000000000000000000000000000000000000000e0"));
     assert(cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(b,"actual_a")));
     assert(cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(b,"last_sent_a")));
     assert(cJSON_IsString(cJSON_GetObjectItemCaseSensitive(b,"block_reason")));
@@ -311,6 +314,36 @@ static void test_mqtt_snapshot(void){
     outbox_size=8001;mqtt_state();assert(!calls&&!published_count&&!snapshot_held&&!locks);outbox_size=0;
     printf("PASS: actual MQTT payloads/QoS/retain/store/order match old snapshot in %u states; full JSON unchanged; peak %zu -> %zu bytes; all %zu compact allocation failures release locks/memory without partial publication\n",cases,max_old,max_small,allocations);
 }
+static void test_mqtt_fallback_setpoint(void){
+    for(unsigned full=0;full<=1;full++){
+        fixture(0);
+        settings.mqtt_state_json=full;
+        settings.manual_current_a=settings.max_charge_a;
+        settings.shell_native_fallback=true;
+        /* Normal, Shell fallback, TeeNet full-power fallback, back to normal, stop. */
+        for(unsigned step=0;step<5;step++){
+            wired_backup=step==1||step==2;
+            settings.shell_native_fallback=step!=2;
+            settings.enabled=step!=4;
+            published_count=0;mqtt_state();
+            bool scalar=false,aggregate=false;
+            for(unsigned i=0;i<published_count;i++){
+                mqtt_message_t *m=&published[i];
+                bool state=!strcmp(m->topic,"fixture/status/state");
+                if(!state&&strcmp(m->topic,"fixture/status/sensor/target_current_a"))continue;
+                cJSON *json=cJSON_Parse(m->body);assert(json);
+                cJSON *value=state?cJSON_GetObjectItemCaseSensitive(json,"target_current_a"):json;
+                if(step==1)assert(cJSON_IsNull(value));
+                else assert(cJSON_IsNumber(value)&&value->valuedouble==(step==4?0:settings.max_charge_a));
+                if(state){aggregate=true;assert(m->retain&&m->qos==1);}
+                else {scalar=true;assert(!m->retain&&m->qos==0);}
+                cJSON_Delete(json);
+            }
+            assert(scalar&&aggregate==(bool)full&&!used&&!snapshot_held);
+        }
+    }
+    puts("PASS: MQTT scalar and retained JSON report normal, Shell fallback (null), full-power fallback, recovery and stop (0 A)");
+}
 static void test_snapshot_clock_interleave(void){
     for(unsigned profile=0;profile<3;profile++){
         fixture(0);inject_new_measurement=true;
@@ -327,6 +360,7 @@ int main(void){
     cJSON_Hooks hooks={tracked_alloc,tracked_free};cJSON_InitHooks(&hooks);
     test_snapshot_clock_interleave();
     test_mqtt_snapshot();
+    test_mqtt_fallback_setpoint();
     const char *names[]={"live","stale","mqtt-phase","shelly-phase","fault","soc-goal"};
     puts("scenario,token,profile,json_bytes,root_fields,nodes,build_allocations,build_requested_bytes,tree_bytes,peak_bytes,locked_allocations,locked_requested_bytes");
     for(unsigned scenario=0;scenario<sizeof(names)/sizeof(*names);scenario++)for(unsigned token=0;token<2;token++){

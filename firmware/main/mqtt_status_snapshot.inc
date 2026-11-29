@@ -11,7 +11,7 @@ static cJSON *mqtt_status_snapshot(void){
 #define MV(parent,key,value,valid) do{double v_=(value);if((valid)&&isfinite(v_)){MN(parent,key,v_);}else if(!cJSON_AddNullToObject(parent,key))goto failed;}while(0)
     bool meter_ok=feedback_ready(now)&&fresh(now,meter_at,wallbox_meter_ttl());
     MV(o,"estimate_w",estimated_charge_power(&settings,meter_a),meter_ok);
-    MN(o,"target_current_a",target_locked(now));MN(o,"current_a",settings.manual_current_a);
+    MV(o,"target_current_a",reported_target_locked(now),true);MN(o,"current_a",settings.manual_current_a);
     MN(o,"manual_power_kw",settings.manual_current_a*ems_phase_voltage_sum(&settings,settings.manual_phases)*settings.power_factor/1000);
     MV(o,"house_power_w",house_power_w,fresh(now,house_power_at,house_meter_ttl()));
     MB("meter_ok",meter_ok);

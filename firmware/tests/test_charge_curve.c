@@ -10,6 +10,8 @@ int main(void) {
     assert(!c.count); /* Waiting for a car is not a charged session. */
     charge_curve_step(&c,20,1700000020,true,false,true,true,6100,6000);
     assert(c.active&&c.count==1&&c.points[0].s==0&&charge_curve_valid(&c));
+    charge_curve_step(&c,21,1700000021,true,false,true,true,8000,NAN);
+    assert(isnan(c.live.target_w)&&c.live.w==8000&&charge_curve_valid(&c));
     charge_curve_step(&c,25,1700000025,true,false,false,false,0,6000);
     assert(isnan(c.live.w)&&c.active); /* Missing data is a gap, not zero/end. */
     charge_curve_step(&c,30,1700000030,true,false,true,false,0,0);

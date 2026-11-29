@@ -1,3 +1,7 @@
+static bool http_regulation_ready_locked(int64_t now) {
+    return !evcc_control.configured&&!http_regulator.network_lost_at&&shell_vehicle_fresh(&evcc_shell,evcc_shell_at,now)&&evcc_shell.state!='F'&&
+        shell_http_trial_fresh(&evcc_shell.http_control,evcc_shell_at,now)&&!http_regulator.control.fault;
+}
 static void arm_wired_backup_locked(int64_t now){
     if(settings.basic_mode||!wifi_online||!wallbox_control_ready_locked(now))return;
     if(settings.shell_native_fallback){
@@ -43,6 +47,21 @@ static bool wired_backup_locked(int64_t now){
         (settings.zero_feed_enabled&&!fresh(now,house_power_at,house_meter_ttl())));
     return missing_energy||!wifi_online||wallbox_meter_hold_locked(now)||!wallbox_control_ready_locked(now)||
         (phase_shelly_rechecking&&!phase_shelly_backup_position_locked(now));
+}
+
+/* The UART can be polled before the next controller tick. Distinguish a
+   missing HTTP response from an actual device fault before either uses it. */
+static void http_transport_step_locked(int64_t now){
+    if(!settings.shell_http_control_enabled||(!http_regulator.running&&!http_regulator.network_lost_at)||
+       http_regulator.control.fault)return;
+    bool missing=shell_http_missing_response(evcc_shell_http_code);
+    if(!missing&&(evcc_shell_http_code!=200||!shell_vehicle_fresh(&evcc_shell,evcc_shell_at,evcc_shell_at)||
+       evcc_shell.state=='F'||!shell_http_trial_fresh(&evcc_shell.http_control,evcc_shell_at,evcc_shell_at))){
+        shell_http_trial_fail(&http_regulator.control);
+        return;
+    }
+    if(http_regulator.running&&(missing||now-evcc_shell_at>=SHELL_HTTP_TRIAL_TTL_MS))
+        shell_http_network_lost(&http_regulator,now);
 }
 
 static bool charge_position_ready_locked(int64_t now){
@@ -148,6 +167,20 @@ static size_t shell_meter_reply_locked(const uint8_t *req,uint8_t *response,floa
     return modbus_reply(req,8,response,&settings,currents);
 }
 
+static float uart_request_locked(void){
+        int64_t report_now=now_ms();
+        http_transport_step_locked(report_now);
+        float request=target_locked(report_now);
+return request;
+}
+static void http_tick_locked(int64_t now){
+        http_transport_step_locked(now);
+        if(!shell_http_runtime_tick(&http_regulator,settings.shell_http_control_enabled,settings.enabled,
+            settings.current_offset_a,&evcc_shell.http_control,evcc_shell_at,now,
+            !evcc_control.configured&&shell_vehicle_fresh(&evcc_shell,evcc_shell_at,now)&&evcc_shell.state!='F')){
+            settings.enabled=false;settings.mode=MODE_OFF;event_locked("http_control");
+        }
+}
 static void idle_resume_command(settings_t next,bool restart) {
         if(phase_idle_inhibit && next.enabled &&
            (restart || !settings.enabled || next.mode!=settings.mode ||

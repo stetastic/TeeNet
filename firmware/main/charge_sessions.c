@@ -5,6 +5,9 @@
 #include <limits.h>
 
 static bool bounded(double value,double hi){return isfinite(value)&&value>=0&&value<=hi;}
+static void clear_pending_split(sessions_t *s){
+    s->pending_grid=s->pending_solar=s->pending_grid_cost=s->pending_solar_cost=0;
+}
 static charge_session_t *active(sessions_t *s){return s->pending_active?&s->pending_session:s->store.active_slot?&s->store.records[s->store.active_slot-1]:NULL;}
 bool session_recorded(const charge_session_t *r){return r&&r->id&&(double)r->grid_wh+r->solar_wh+r->unknown_wh>=SESSION_MIN_WH-.001;}
 static void promote(sessions_t *s){
@@ -112,26 +115,26 @@ void sessions_step(sessions_t *s,int64_t now,int64_t epoch,uint32_t date,
     r=active(s);
     if(r){
         if(measured&&(s->metered?watts>=1000:watts>0))s->idle_since=0;
-        else{if(!s->idle_since)s->idle_since=now;if(now-s->idle_since>=SESSION_PAUSE_MS){if(s->store.active_slot)s->checkpoint=true;s->store.active_slot=0;s->pending_active=false;}}
+        else{if(!s->idle_since)s->idle_since=now;if(now-s->idle_since>=SESSION_PAUSE_MS){if(s->store.active_slot)s->checkpoint=true;s->store.active_slot=0;s->pending_active=false;clear_pending_split(s);}}
     }
     s->initialized=true;s->last_ms=now;s->last_epoch=epoch;s->previous_w=watts;s->previous_grid=grid;
     s->charge_expires=bounded(watts,1000000)?expires:0;s->grid_expires=isfinite(grid)?grid_expires:0;
     s->grid_price=bounded(grid_price,10)?grid_price:.25f;s->solar_price=bounded(solar_price,10)?solar_price:.08f;
 }
 void sessions_meter_mode(sessions_t *s,bool enabled,bool new_session){
-    if(s->metered!=enabled||new_session){s->pending_grid=s->pending_solar=s->pending_grid_cost=s->pending_solar_cost=0;}
+    if(s->metered!=enabled||new_session)clear_pending_split(s);
     if(new_session&&active(s)){if(s->store.active_slot)s->checkpoint=true;s->store.active_slot=0;s->pending_active=false;}
     s->metered=enabled;
 }
 void sessions_add_metered(sessions_t *s,int64_t now,int64_t epoch,uint32_t date,double wh,bool gap){
     if(!s||!s->metered||!bounded(wh,1000000))return;
-    if(wh==0){s->pending_grid=s->pending_solar=s->pending_grid_cost=s->pending_solar_cost=0;return;}
+    if(wh==0){clear_pending_split(s);return;}
     if(!active(s))begin(s,now,epoch,date);
     s->idle_since=0;
     charge_session_t *r=active(s);double pending=s->pending_grid+s->pending_solar;
     if(!gap&&pending>0){double scale=wh/pending;s->grid_wh+=s->pending_grid*scale;s->solar_wh+=s->pending_solar*scale;s->grid_cost+=s->pending_grid_cost*scale;s->solar_cost+=s->pending_solar_cost*scale;}
     else{s->grid_wh+=wh;s->grid_cost+=wh*s->grid_price/1000;r->flags|=SESSION_METER_GAP;}
-    s->pending_grid=s->pending_solar=s->pending_grid_cost=s->pending_solar_cost=0;
+    clear_pending_split(s);
     s->cost=s->grid_cost+s->solar_cost;r->grid_wh=(float)s->grid_wh;r->solar_wh=(float)s->solar_wh;r->unknown_wh=(float)s->unknown_wh;
     r->grid_cost_eur=(float)s->grid_cost;r->solar_cost_eur=(float)s->solar_cost;r->cost_eur=r->grid_cost_eur+r->solar_cost_eur;
     if(date)r->end_epoch=(uint32_t)(epoch/1000);

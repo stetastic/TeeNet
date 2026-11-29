@@ -29,6 +29,9 @@ enum {PHASE_READY,PHASE_STOPPING};static unsigned phase_state=PHASE_READY;
 static int64_t wallbox_at=1000,meter_at=1000,actual_at=1000,house_power_at=1000;
 static float house_power_w;
 static bool feedback_ready(int64_t now){(void)now;return meter_ready;}
+static bool http_ready;
+static bool http_regulation_ready_locked(int64_t now){(void)now;return http_ready;}
+static struct {char state;struct {bool energy_valid;} session;} evcc_shell;
 static int64_t wallbox_meter_ttl(void){return 5000;}
 static int64_t house_meter_ttl(void){return 5000;}
 static const char *response_error;
@@ -80,6 +83,13 @@ int main(void){
     assert(req.status==409&&saves==0&&restores==0);
     fixture();meter_at=0;req=(httpd_req_t){start,0};plan_handler(&req);assert(req.status==400&&!settings.enabled&&strstr(response_error,"Wallbox-Zaehlers"));
     fixture();house_power_at=0;req=(httpd_req_t){start,0};plan_handler(&req);assert(req.status==400&&!settings.enabled&&strstr(response_error,"Hauszaehlers"));
+    fixture();settings.shell_http_control_enabled=true;meter_at=actual_at=0;meter_ready=false;
+    http_ready=false;req=(httpd_req_t){start,0};plan_handler(&req);assert(req.status==400&&!settings.enabled&&strstr(response_error,"HTTP"));
+    http_ready=true;evcc_shell.state='C';req=(httpd_req_t){start,0};plan_handler(&req);assert(req.status==400&&!settings.enabled&&strstr(response_error,"Energiezaehler"));
+    evcc_shell.session.energy_valid=true;req=(httpd_req_t){start,0};plan_handler(&req);assert(req.status==200&&charge_plan.active);
+    fixture();settings.shell_http_control_enabled=true;meter_at=actual_at=0;meter_ready=false;
+    http_ready=true;evcc_shell.state='B';evcc_shell.session.energy_valid=false;
+    req=(httpd_req_t){start,0};plan_handler(&req);assert(req.status==200&&charge_plan.active);
     fixture();wallbox_at=0;req=(httpd_req_t){start,0};plan_handler(&req);assert(req.status==400&&!settings.enabled&&strstr(response_error,"RS485"));
     fixture();settings.external_mode_input_enabled=true;req=(httpd_req_t){start,0};plan_handler(&req);assert(req.status==400&&!settings.enabled);
     fixture();req=(httpd_req_t){"{\"active\":true,\"kwh\":0,\"deadline_epoch\":1791727200}",0};plan_handler(&req);assert(req.status==400&&strstr(response_error,"Nachlademenge"));

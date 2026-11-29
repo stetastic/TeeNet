@@ -11,6 +11,15 @@ static bool heatpump_fresh_locked(int64_t now) {
         fresh(now,heatpump_at,EMS_INPUT_TTL)&&isfinite(heatpump_power_w)&&
         heatpump_power_w>=0&&heatpump_power_w<=50000;
 }
+static bool shell_decides_locked(int64_t now,float permitted){
+    return settings.shell_native_fallback&&permitted==settings.max_charge_a&&wired_backup_locked(now);
+}
+
+static float reported_target_locked(int64_t now) {
+    float permitted=target_locked(now);
+    return shell_decides_locked(now,permitted)?NAN:permitted;
+}
+
 static cJSON *number_array(const float *values,int count,bool valid) {
 
     cJSON *a=cJSON_CreateArray(); if(!a) return NULL;
@@ -152,8 +161,14 @@ static cJSON *status_json_profile(bool include_token,bool include_diagnostics) {
         hardware_config_change_allowed(settings.enabled||(evcc_control.configured&&evcc_control.enabled),
             phase_config_quiescent_locked(),actual_at>0||meter_at>0,
             fresh(now,actual_at,wallbox_meter_ttl()),actual_a));
-    const esp_app_desc_t *app_description=esp_app_get_description();char app_hash[65];
-    for(unsigned i=0;i<32;i++)snprintf(app_hash+i*2,3,"%02x",app_description->app_elf_sha256[i]);
+    static const char hex_digits[]="0123456789abcdef";
+    const uint8_t *digest=esp_app_get_description()->app_elf_sha256;
+    char app_hash[65];
+    for(unsigned i=0;i<32;i++){
+        app_hash[2*i]=hex_digits[digest[i]>>4];
+        app_hash[2*i+1]=hex_digits[digest[i]&15];
+    }
+    app_hash[64]='\0';
     cJSON_AddStringToObject(o,"app_elf_sha256",app_hash);
     cJSON_AddNumberToObject(o,"ota_max_bytes",EMS_OTA_PARTITION_BYTES);
     cJSON_AddBoolToObject(o,"diagnostic_storage_ok",fault_storage_ok);
@@ -390,8 +405,8 @@ static cJSON *status_json_profile(bool include_token,bool include_diagnostics) {
 
     cJSON_AddNumberToObject(o,"grid_limit_a",settings.grid_limit_a); cJSON_AddNumberToObject(o,"max_charge_a",settings.max_charge_a);
 
-    float permitted=target_locked(now);bool shell_decides=shell_decides_locked(now,permitted);
-    cJSON_AddNumberToObject(o,"current_a",settings.manual_current_a); nullable(o,"target_current_a",permitted,!shell_decides);
+    float reported_target=reported_target_locked(now);
+    cJSON_AddNumberToObject(o,"current_a",settings.manual_current_a); nullable(o,"target_current_a",reported_target,isfinite(reported_target));
     cJSON_AddNumberToObject(o,"manual_power_kw",settings.manual_current_a*ems_phase_voltage_sum(&settings,settings.manual_phases)*settings.power_factor/1000);
 
     cJSON_AddBoolToObject(o,"stop_requested",target_locked(now)<=0);
@@ -458,7 +473,7 @@ static cJSON *status_json_profile(bool include_token,bool include_diagnostics) {
 
     json_add_owned_to_object(o,"meter_a",number_array(meter_a,3,meter_ok)); json_add_owned_to_object(o,"actual_a",number_array(actual_a,3,actual_ok));
 
-    json_add_owned_to_object(o,"reported_a",number_array(reported,3,!shell_decides));
+    json_add_owned_to_object(o,"reported_a",number_array(reported,3,isfinite(reported_target)));
 
     nullable(o,"estimate_w",estimated_charge_power(&settings,meter_a),meter_ok);
 

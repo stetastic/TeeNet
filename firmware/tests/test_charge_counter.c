@@ -9,7 +9,76 @@ static const int64_t epoch=1793260800000LL;
 static charge_counter_input_t input(int64_t ms,double wh){return (charge_counter_input_t){.fresh=true,.present=true,.host="wallbox",.identity="T1",.card="A",.energy_valid=true,.raw_wh=wh,.sample_ms=ms,.now_ms=ms,.epoch_ms=epoch+ms};}
 static charge_counter_delta_t step(charge_counter_t *c,int64_t ms,double wh){charge_counter_input_t i=input(ms,wh);return charge_counter_step(c,true,&i);}
 static double day(const energy_t *e,unsigned date){for(unsigned j=0;j<EMS_DAYS;j++)if(e->store.days[j].date==date)return e->store.days[j].wh[0];return 0;}
+static void batched_readings(void){
+    charge_counter_t counter={0};
+    sessions_t session;
+    sessions_init(&session);
+    sessions_meter_mode(&session,true,false);
+    for(int64_t ms=1000;ms<=11000;ms+=1000){
+        charge_counter_delta_t delta=step(&counter,ms,ms<11000?0:30);
+        sessions_step(&session,ms,epoch+ms,20261029,10800,ms+2000,
+                      ms<6000?10800:0,ms+2000,.25f,.08f);
+        if(delta.to_ms)sessions_add_metered(&session,ms,epoch+ms,20261029,delta.wh,delta.gap);
+        if(ms==11000){
+            assert(delta.wh==30&&!delta.gap&&delta.from_ms==1000&&delta.to_ms==11000);
+            assert(fabs(session.pending_session.grid_wh-15)<.001);
+            assert(fabs(session.pending_session.solar_wh-15)<.001);
+            assert(fabs(session.pending_session.cost_eur-.00495)<.00001);
+        }
+    }
+    assert(!counter.rejected);
+    /* More than 15 s between increments is not a data gap if fresh polls arrive. */
+    for(int64_t ms=12000;ms<=31000;ms+=1000){
+        charge_counter_delta_t delta=step(&counter,ms,ms<31000?30:90);
+        if(ms<31000)assert(!delta.to_ms);
+        else assert(delta.wh==60&&!delta.gap&&delta.from_ms==11000);
+    }
+    /* Restore exactly the last *value* anchor even if the ESP rebooted after
+       receiving later polls with the same value. Count the backfill once. */
+    assert(!step(&counter,32000,90).to_ms);
+    charge_counter_t restored={.saved=counter.saved,.restored=true};
+    charge_counter_input_t i=input(1000,90);i.epoch_ms=epoch+35000;
+    assert(!charge_counter_step(&restored,true,&i).to_ms);
+    i=input(7000,120);i.epoch_ms=epoch+41000;
+    charge_counter_delta_t delta=charge_counter_step(&restored,true,&i);
+    assert(delta.wh==30&&delta.gap&&delta.from_ms==-3000&&delta.from_epoch_ms==epoch+31000);
+    assert(!charge_counter_step(&restored,true,&i).to_ms);
+    /* A dated checkpoint waits for network time. An undated checkpoint can
+       only recover the interval reliably observed after the new boot. */
+    restored=(charge_counter_t){.saved=counter.saved,.restored=true};
+    i=input(1000,95);i.epoch_ms=0;
+    assert(!charge_counter_step(&restored,true,&i).to_ms&&restored.restored);
+    i=input(7000,120);i.epoch_ms=epoch+41000;
+    delta=charge_counter_step(&restored,true,&i);
+    assert(delta.wh==30&&delta.gap&&delta.from_epoch_ms==epoch+31000);
+    restored=(charge_counter_t){.saved=counter.saved,.restored=true};restored.saved.epoch_ms=0;
+    i=input(1000,100);i.epoch_ms=0;
+    delta=charge_counter_step(&restored,true,&i);
+    assert(!delta.wh&&delta.gap&&restored.rejected==1);
+    i=input(5000,100);i.epoch_ms=epoch+39000;
+    assert(!charge_counter_step(&restored,true,&i).to_ms);
+    i=input(11000,130);i.epoch_ms=epoch+45000;
+    delta=charge_counter_step(&restored,true,&i);
+    assert(delta.wh==30&&delta.from_epoch_ms==epoch+35000&&delta.to_epoch_ms==epoch+45000);
+    /* A gap that ends on an unchanged reading stays marked until the next increment. */
+    i=input(33000,90);i.fresh=false;charge_counter_step(&counter,true,&i);
+    assert(!step(&counter,34000,90).to_ms);
+    delta=step(&counter,35000,100);assert(delta.gap&&delta.wh==10);
+    /* An old, flat session cannot supply headroom to the next transaction. */
+    for(int64_t ms=36000;ms<=45000;ms+=1000)assert(!step(&counter,ms,100).to_ms);
+    i=input(46000,100);i.identity="T2";
+    delta=charge_counter_step(&counter,true,&i);
+    assert(delta.new_session&&!delta.wh&&counter.rejected==1&&delta.from_ms==45000);
+    /* A vehicle which stays connected overnight must not smear the first
+       increment after its pause across the preceding idle period. */
+    for(int64_t ms=47000;ms<=350000;ms+=1000){
+        i=input(ms,100);i.identity="T2";i.paused=true;charge_counter_step(&counter,true,&i);
+    }
+    i=input(351000,103);i.identity="T2";delta=charge_counter_step(&counter,true,&i);
+    assert(delta.wh==3&&delta.from_ms==350000&&!delta.gap);
+}
 int main(void){
+ batched_readings();
  charge_counter_t c={0};charge_counter_input_t i=input(1000,0);i.idle=true;i.present=false;charge_counter_step(&c,true,&i);
  charge_counter_delta_t d=step(&c,6000,10);assert(d.wh==10&&d.new_session&&c.ready);
  assert(step(&c,6000,10).wh==0&&c.ready);assert(step(&c,11000,25).wh==15);

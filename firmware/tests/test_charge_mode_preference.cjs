@@ -30,6 +30,8 @@ function page(options={}){
   assert.equal(page({state:{basic_mode:true}}).mode.value,'manual');
   p=page({state:{zero_feed_enabled:false}});p.buttons.pv();assert.equal(p.mode.value,'manual');assert.equal(p.requests.length,0);
   assert.equal(page({state:{charge_plan_enabled:true,charge_plan:{active:true}}}).mode.value,'pv');
+  assert.equal(page({state:{enabled:true,mode:'manual',charge_plan_enabled:true,charge_plan:{active:true,mode:'manual'}}}).mode.value,'manual');
+  assert.equal(page({state:{enabled:true,mode:'manual',charge_plan_enabled:true,charge_plan:{active:true,mode:'pv',phase:'grid'}}}).mode.value,'pv');
   assert.equal(page({state:{external_mode_input_enabled:true,external_mode_contact:false}}).mode.value,'manual');
   assert.equal(page({state:{external_mode_input_enabled:true,external_mode_contact:true}}).mode.value,'pv');
   storage.set('teennet-charge-mode','invalid');assert.equal(page().mode.value,'manual');

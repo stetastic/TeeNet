@@ -1,6 +1,29 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {model}=require('../main/energy.js');
+test('both dashboard views distinguish unknown setpoints and readings from a real stop',()=>{
+ const fs=require('node:fs'),vm=require('node:vm');
+ const dashboard=fs.readFileSync('main/dashboard.js','utf8').split('\n').find(line=>line.includes("$('charge-target').textContent="));
+ const energy=fs.readFileSync('main/energy.js','utf8');
+ const start=energy.indexOf(' function render(){',energy.indexOf(' function renderVehicle(){'));
+ const end=energy.indexOf(' function setExpanded(',start);
+ assert.ok(dashboard&&start>=0&&end>start);
+ const {wallboxDisplayReading}=require('../main/energy.js');
+ const target={},readings={};
+ const ctx=vm.createContext({expanded:true,connected:true,valid:true,$:()=>target,
+  powerFactor:()=>.69,wallboxDisplayReading,format:n=>Number.isFinite(n)?n:'—',
+  drawCurve(){},renderVehicle(){},loadCurve(){},
+  panel:{querySelector(){return {};}},document:{getElementById(){return {};}},
+  put:(key,val)=>{readings[key]=val;}});
+ vm.runInContext(energy.slice(start,end),ctx);
+ for(const [current,watts,expectedTarget,expectedPower] of [[null,null,'—','—'],[0,0,0,0],[10,6900,10*.69,6.9]]){
+  ctx.s=ctx.state={target_current_a:current,power_per_amp_kw:.69,wallbox_w:watts,estimate_w:null,feedback_ok:true,actual_a:[10,10,10]};
+  vm.runInContext(dashboard+'\nrender();',ctx);
+  assert.equal(target.textContent,expectedTarget);
+  assert.equal(readings['[data-expanded-target]'],target.textContent);
+  assert.equal(readings['[data-expanded-power]'],expectedPower);
+ }
+});
 test('the small wallbox stays visible beside a selected profile and without one',()=>{
  const fs=require('node:fs'),vm=require('node:vm'),code=fs.readFileSync('main/energy.js','utf8');
  const block=code.slice(code.indexOf(" const art=find('.en-car-art')"),code.indexOf(" const sources=[["));

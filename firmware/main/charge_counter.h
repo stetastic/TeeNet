@@ -12,12 +12,12 @@ typedef struct {
 } charge_counter_checkpoint_t;
 typedef struct {
     charge_counter_checkpoint_t saved;
-    int64_t sample_ms;
+    int64_t sample_ms,anchor_ms,paused_since_ms;
     bool restored,gap,ready,enabled;
     unsigned resets,rejected;
 } charge_counter_t;
 typedef struct {
-    bool fresh,present,idle;
+    bool fresh,present,idle,paused;
     const char *host,*identity,*card;
     bool energy_valid;
     double raw_wh;

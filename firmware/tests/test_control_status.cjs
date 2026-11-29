@@ -1,6 +1,7 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const source=fs.readFileSync('main/dashboard.js','utf8');
 const ctx=vm.createContext({Math,Number,reasons:{meter:'Wallbox-Zähler fehlt',battery_reserve:'Entladegrenze erreicht · warte auf PV-Überschuss.'},powerFactor:n=>.23*n});
+vm.runInContext(source.slice(source.indexOf('reasons.manual_stop='),source.indexOf('function toast(')),ctx);
 vm.runInContext(source.slice(source.indexOf('function controlStatus('),source.indexOf('function render(){')),ctx);
 const base={enabled:true,block_reason:'none',phase_switch_enabled:true,phase_state:'bereit',phase_wait_kind:'none',charge_phases:1,feedback_ok:true,actual_a:[11,11,11],estimate_w:2530,target_current_a:11,mode:'manual'};
 const status=(extra={},valid=true)=>ctx.controlStatus({...base,...extra},valid);
@@ -31,6 +32,11 @@ function rendered(extra={}){ctx.s={...base,storage_ok:true,block_reason:'battery
 assert.equal(rendered(),'waiting','render does not promote normal reserve wait to fault');
 assert.equal(rendered({storage_ok:false}),'fault','real storage fault remains visible');
 assert.equal(rendered({block_reason:'meter'}),'fault','meter failure remains visible');
+assert.equal(rendered({block_reason:'http_wait'}),'waiting');
+assert.match(statusNodes['control-status-text'].textContent,/warte auf aktuelle Wallboxdaten/);
+assert.equal(rendered({block_reason:'http_control'}),'fault');
+for(const reason of ['grid_backup','wired_backup','shell_fallback'])assert.equal(rendered({block_reason:reason}),'normal');
+assert.equal(rendered({block_reason:'phase_reconnect'}),'waiting');
 ctx.powerSteps=()=>[0];
 assert.equal(rendered({block_reason:'none',mode:'manual'}),'fault','invalid charge levels remain in the main status bar');
 assert.match(statusNodes['control-status-text'].textContent,/Keine gültige Ladestufe/);

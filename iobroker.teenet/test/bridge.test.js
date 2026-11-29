@@ -102,6 +102,30 @@ test('telemetry becomes stale; missing metrics and null readings are not replace
     await f.bridge.stop();
 });
 
+test('failed power writes preserve unavailable or stale feedback until a fresh value arrives', async () => {
+    const f = await fixture({ readOnly: false }); await f.start(); await f.online();
+    const power = () => f.io.states.get('control.power_kw');
+    await f.receive('sensor/manual_power_kw', 'null');
+    await f.write('power_kw', 6);
+    assert.equal(f.client.sent.length, 0);
+    assert.equal(power().val, null); assert.equal(power().q, 0x40);
+
+    await f.receive('sensor/manual_power_kw', 7);
+    f.advance(91000);
+    await f.receive('sensor/mode', 'manual'); await f.receive('sensor/enabled', true);
+    await f.write('power_kw', 6);
+    assert.equal(f.client.sent.length, 0);
+    assert.equal(power().val, 7); assert.equal(power().q, 0x02);
+
+    await f.receive('sensor/manual_power_kw', 7);
+    assert.equal(power().q, 0);
+    await f.write('power_kw', 6);
+    assert.equal(f.client.sent.length, 1);
+    await f.receive('sensor/manual_power_kw', 'null'); await f.receive('availability', 'offline');
+    assert.equal(power().val, null); assert.equal(power().q, 0x40);
+    await f.bridge.stop();
+});
+
 test('source selection converts kW to W, splits signed battery power and clamps negative battery SOC', async () => {
     const f = await fixture({ pvEnabled: true, pvState: 'solar.power', batteryEnabled: true, batterySocState: 'akku.soc',
         batteryPowerMode: 'signed', batteryPowerState: 'akku.power', batteryPositive: 'discharge' });

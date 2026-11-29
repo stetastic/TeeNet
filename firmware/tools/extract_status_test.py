@@ -4,7 +4,9 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 source = (root / 'main/app.c').read_text(encoding='utf-8')
 runtime = (root / 'main/heatpump_runtime.inc').read_text(encoding='utf-8').split('static bool heatpump_mqtt_locked(')[0]
-helpers = source[source.index('static cJSON *number_array('):source.index('static bool read_house_serial(')]
+shell_decides = source[source.index('static bool shell_decides_locked('):source.index('static size_t shell_meter_reply_locked(')]
+reported_target = source[source.index('static float reported_target_locked(int64_t now) {'):source.index('/* Caller holds state_lock. Flash persistence')]
+helpers = shell_decides + reported_target + source[source.index('static cJSON *number_array('):source.index('static bool read_house_serial(')]
 serializer_end = source.index('\n', source.index('#include "mqtt_status_snapshot.inc"'))
 serializer = source[source.index('static const char *vehicle_state_name('):serializer_end]
 telemetry = (root / 'main/telemetry_http.inc').read_text(encoding='utf-8')

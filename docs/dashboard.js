@@ -48,7 +48,7 @@ function rememberChargeMode(mode){
 }
 function displayedChargeMode(s){
   if(s.basic_mode||s.zero_feed_enabled===false)return 'manual';
-  if(s.charge_plan_enabled&&s.charge_plan?.active)return 'pv';
+  if(s.charge_plan_enabled&&s.charge_plan?.active)return s.charge_plan.mode==='manual'?'manual':'pv';
   if(s.external_mode_input_enabled)return s.external_mode_contact?'pv':'manual';
   if(s.enabled&&['manual','pv'].includes(s.mode))return s.mode;
   return preferredChargeMode||(['manual','pv'].includes(s.mode)?s.mode:'manual');
@@ -78,6 +78,7 @@ reasons.phase_fault='Phasenumschaltung nicht bereit · Ladung gesperrt. Schütz 
 reasons.phase_test='Schütztest läuft · Ladung bleibt gestoppt.';
 reasons.phase_switching='Phasenwechsel läuft · Ladung wird vor dem Schalten gestoppt.';
 reasons.phase_reconnect='Warte auf Wallboxzähler, Wallbox und Schütz.';
+reasons.http_wait='Ladung pausiert · warte auf aktuelle Wallboxdaten.';
 reasons.grid_backup='Netzladung angefordert · Daten fehlen';
 reasons.wired_backup='Höchststrom über RS485 angefordert · Wallboxmesswerte fehlen';
 reasons.shell_fallback='Die Wallbox regelt selbst · RS485-Antworten pausiert';
@@ -109,8 +110,7 @@ function controlStatus(s,valid=true){
     if(!s.evcc_status_known)return result('evcc · Fahrzeugstatus unbekannt; Ladung pausiert','waiting');
   }
   if(s.phase_state==='fehler')return result('Phasenumschaltung gestört · Ladung gesperrt','fault');
-  if(s.block_reason==='grid_backup')return result(reasons.grid_backup);
-  if(s.block_reason==='wired_backup')return result(reasons.wired_backup);
+  if(['grid_backup','wired_backup','shell_fallback'].includes(s.block_reason))return result(reasons[s.block_reason]);
   if(s.block_reason==='phase_reconnect')return result(s.enabled?'Ladung pausiert · warte auf Wallboxzähler, Wallbox und Schütz':'Ladung aus · warte auf Verbindung','waiting');
   const phaseWait={connection:'Phasenumschaltung · Verbindung wird aufgebaut',current_zero:'Phasenwechsel · warte auf Ladestillstand',zero_hold:'Phasenwechsel · stromlose Wartezeit',voltage:'Phasenwechsel · Spannungen werden geprüft',motion:'Phasenwechsel · Schütz schaltet',settle:'Phasenwechsel · Stabilisierung',fresh_data:'Phasenwechsel · warte auf frische Messwerte'};
   if(s.phase_switch_enabled&&s.phase_state!=='bereit')return result(wait(phaseWait[s.phase_wait_kind]||'Phasenwechsel läuft',s.phase_wait_s,['connection','current_zero','contact','voltage','fresh_data'].includes(s.phase_wait_kind)),'waiting');
@@ -198,7 +198,7 @@ function render(){if(!state)return;const s=state,valid=online;
 
   let message='';
 
-  if(!['none','off','manual_stop','below_minimum','pv_waiting','pv_starting','pv_cooldown','pv_stopping','battery_reserve','evcc_waiting','evcc_local_stop','evcc_status'].includes(s.block_reason))message=reasons[s.block_reason]||'Status unbekannt.';
+  if(!['none','off','manual_stop','below_minimum','pv_waiting','pv_starting','pv_cooldown','pv_stopping','battery_reserve','evcc_waiting','evcc_local_stop','evcc_status','http_wait','phase_reconnect','grid_backup','wired_backup','shell_fallback'].includes(s.block_reason))message=reasons[s.block_reason]||'Status unbekannt.';
 
   if(!message&&s.mode==='manual'&&powerSteps().length<=1)message='Keine gültige Ladestufe. Ladegrenzen prüfen.';
 
@@ -287,7 +287,7 @@ function render(){if(!state)return;const s=state,valid=online;
   $('apply-control').textContent=chargeButtonLabel(s,valid,displayCharging);
   $('apply-control').classList.toggle('primary-button',!!s.enabled);
   $('apply-control').setAttribute('aria-pressed',String(!!s.enabled));
-  $('charge-target').textContent=format(valid?s.target_current_a*powerFactor():null,1);
+  $('charge-target').textContent=format(valid&&Number.isFinite(s.target_current_a)?s.target_current_a*powerFactor():null,1);
 
   $('session-prices').textContent=`Netz ${format((s.grid_price_kwh??.25)*100,0)} ct · Solar / Akku ${format((s.solar_price_kwh??.08)*100,0)} ct je kWh`;
 

@@ -25,6 +25,7 @@ static inline bool shell_http_runtime_tick(shell_http_runtime_t *r,bool selected
     float offset,const shell_http_sample_t *sample,int64_t at,int64_t now,bool vehicle_known){
     if(!selected){*r=(shell_http_runtime_t){0};return true;}
     if(!enabled){r->running=false;r->control.armed=false;r->network_lost_at=0;return true;}
+    if(r->control.fault&&(r->running||r->network_lost_at))return false;
     if(r->network_lost_at){
         if(at<=r->network_lost_at)return true;
         r->network_lost_at=0;

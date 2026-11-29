@@ -1,6 +1,8 @@
 /* Keep one consistent copy while the browser reads. No JSON tree per minute. */
 typedef struct {
-    double watts[EMS_HISTORY][EMS_SOURCES];
+    /* Single precision is sufficient for displayed minute averages. The
+       source energy, day totals and flash checkpoints retain full precision. */
+    float watts[EMS_HISTORY][EMS_SOURCES];
     energy_day_reader_t days;
 } history_snapshot_t;
 

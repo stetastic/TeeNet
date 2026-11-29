@@ -32,15 +32,18 @@ bool charge_plan_start(charge_plan_t *p,float target_kwh,int64_t deadline_s,int6
         .last_total_wh=total_wh,.deadline_s=deadline_s};
     return true;
 }
-plan_phase_t charge_plan_step(charge_plan_t *p,int64_t now_s,bool clock_ok,bool permitted,
-                             double total_wh,float maximum_kw) {
-    if(!p->active)return p->complete?PLAN_COMPLETE:p->expired?PLAN_EXPIRED:PLAN_OFF;
+void charge_plan_account_energy(charge_plan_t *p,bool permitted,double total_wh) {
     if(isfinite(total_wh)&&total_wh>=0) {
         double delta=total_wh-p->last_total_wh;
         if(permitted && isfinite(p->last_total_wh) && delta>0)
             p->delivered_wh=fminf(p->target_wh,p->delivered_wh+(float)delta);
         p->last_total_wh=total_wh;
     }
+}
+plan_phase_t charge_plan_step(charge_plan_t *p,int64_t now_s,bool clock_ok,bool permitted,
+                             double total_wh,float maximum_kw) {
+    if(!p->active)return p->complete?PLAN_COMPLETE:p->expired?PLAN_EXPIRED:PLAN_OFF;
+    charge_plan_account_energy(p,permitted,total_wh);
     if(p->delivered_wh>=p->target_wh) {p->active=false;p->complete=true;return PLAN_COMPLETE;}
     if(!clock_ok)return PLAN_CLOCK;
     if(now_s>=p->deadline_s){p->active=false;p->expired=true;return PLAN_EXPIRED;}

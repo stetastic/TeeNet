@@ -10,7 +10,10 @@ static const char *plan_start_problem_locked(int64_t now,bool clock_ok,bool manu
         return "Wartung oder Schuetztest zuerst beenden.";
     if(boot_validation_failed||runtime_watchdog_failed)return "Interne Pruefung fehlgeschlagen. Diagnose pruefen.";
     if(!wallbox_ready||!fresh(now,wallbox_at,ems_param_ms(EP_SHELL_TTL)))return "Wallbox antwortet nicht ueber RS485.";
-    if(!feedback_ready(now)||!fresh(now,meter_at,wallbox_meter_ttl())||!fresh(now,actual_at,wallbox_meter_ttl()))
+    if(settings.shell_http_control_enabled){
+        if(!http_regulation_ready_locked(now))return "Aktuelle HTTP-Daten der Wallbox fehlen.";
+        if(evcc_shell.state=='C'&&!evcc_shell.session.energy_valid)return "Der Energiezaehler der laufenden Wallbox-Sitzung fehlt.";
+    }else if(!feedback_ready(now)||!fresh(now,meter_at,wallbox_meter_ttl())||!fresh(now,actual_at,wallbox_meter_ttl()))
         return "Frische Messwerte des Wallbox-Zaehlers fehlen.";
     if(!manual&&(!fresh(now,house_power_at,house_meter_ttl())||!isfinite(house_power_w)))return "Frische Messwerte des Hauszaehlers fehlen.";
     if(settings.phase_switch_enabled&&phase_state!=PHASE_READY)return "Phasenumschaltung ist noch nicht bereit.";
@@ -40,7 +43,14 @@ static esp_err_t plan_handler(httpd_req_t *req) {
             else if(vehicle_resume)problem="Fahrzeug-Ladeplan ueber das zugeordnete Fahrzeugprofil fortsetzen.";
             else if(!next.active||next.deadline_s<=epoch/1000)problem="Kein fortsetzbarer Ladeplan mit zukuenftiger Endzeit vorhanden.";
             else if(percent||kwh||deadline)problem="Zum Fortsetzen keine neuen Zielwerte senden.";
-            else if(next_soc.active){float measured=plan_car_soc_locked(now_ms());if(isfinite(measured)&&measured>=next_soc.target_soc)problem="Das Prozentziel ist bereits erreicht.";else soc_goal_step(&next_soc,&next,true,measured);}
+            else if(next_soc.active){
+                float measured=plan_car_soc_locked(now_ms());
+                if(isfinite(measured)&&measured>=next_soc.target_soc)problem="Das Prozentziel ist bereits erreicht.";
+                else {
+                    next.last_total_wh=energy.store.total_wh[0]; /* Exclude energy delivered while paused. */
+                    soc_goal_step(&next_soc,&next,true,measured,next.last_total_wh);
+                }
+            }
         }else if(!problem){
             if(!cJSON_IsNumber(deadline)||!isfinite(deadline->valuedouble)||floor(deadline->valuedouble)!=deadline->valuedouble||
                 deadline->valuedouble<=epoch/1000||deadline->valuedouble>epoch/1000+7*86400)

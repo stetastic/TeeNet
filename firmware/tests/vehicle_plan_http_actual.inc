@@ -10,7 +10,10 @@ static const char *plan_start_problem_locked(int64_t now,bool clock_ok,bool manu
         return "Wartung oder Schuetztest zuerst beenden.";
     if(boot_validation_failed||runtime_watchdog_failed)return "Interne Pruefung fehlgeschlagen. Diagnose pruefen.";
     if(!wallbox_ready||!fresh(now,wallbox_at,ems_param_ms(EP_SHELL_TTL)))return "Wallbox antwortet nicht ueber RS485.";
-    if(!feedback_ready(now)||!fresh(now,meter_at,wallbox_meter_ttl())||!fresh(now,actual_at,wallbox_meter_ttl()))
+    if(settings.shell_http_control_enabled){
+        if(!http_regulation_ready_locked(now))return "Aktuelle HTTP-Daten der Wallbox fehlen.";
+        if(evcc_shell.state=='C'&&!evcc_shell.session.energy_valid)return "Der Energiezaehler der laufenden Wallbox-Sitzung fehlt.";
+    }else if(!feedback_ready(now)||!fresh(now,meter_at,wallbox_meter_ttl())||!fresh(now,actual_at,wallbox_meter_ttl()))
         return "Frische Messwerte des Wallbox-Zaehlers fehlen.";
     if(!manual&&(!fresh(now,house_power_at,house_meter_ttl())||!isfinite(house_power_w)))return "Frische Messwerte des Hauszaehlers fehlen.";
     if(settings.phase_switch_enabled&&phase_state!=PHASE_READY)return "Phasenumschaltung ist noch nicht bereit.";

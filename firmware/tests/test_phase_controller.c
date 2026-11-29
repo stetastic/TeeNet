@@ -1,6 +1,7 @@
 #include "ems_core.h"
 #include "meter_hold.h"
 #include "evcc_bridge.h"
+#include "shell_http_runtime.h"
 #include "cJSON.h"
 #include <assert.h>
 #include <math.h>
@@ -58,13 +59,14 @@ static bool feedback_ready(int64_t now){(void)now;return true;}
 static bool network_meter;
 static bool network_wallbox_meter(void){return network_meter;}
 static bool meter_ready=true;
-static struct {bool running;struct {bool fault;} control;} http_regulator;
+static shell_http_runtime_t http_regulator;
+static int evcc_shell_http_code;
 static bool wired_backup_armed,wifi_online=true;
 static int64_t shell_limits_at;
 static unsigned shell_limits_code;
 static float shell_connector_max_a,shell_grid_a;
 static bool phase_shelly_wrong_position_locked(int64_t now,unsigned expected){(void)now;(void)expected;return false;}
-static bool http_regulation_ready_locked(int64_t now){(void)now;return false;}
+static bool http_regulation_ready_locked(int64_t now);
 static float vehicle_limit_current_locked(float current){return current;}
 #include "meter_hold_runtime.inc"
 static bool pv_available=true,house_available=true,backup_position;
@@ -220,7 +222,72 @@ static void native_shell_outage(void){
     wired_backup_armed=false;
     memset(actual_a,0,sizeof(actual_a));
 }
+static void http_outage(bool backup,bool native,bool plan,bool uart_first,bool timeout){
+    fixture(3);
+    settings.mode=MODE_MANUAL;settings.manual_phases=3;settings.manual_current_a=10;
+    settings.phase_switch_enabled=false;settings.zero_feed_enabled=false;
+    settings.shell_http_control_enabled=true;settings.shell_limits_auto=true;
+    settings.grid_backup_enabled=backup;settings.shell_native_fallback=native;
+    charge_plan.active=plan;wired_backup_armed=false;http_regulator=(shell_http_runtime_t){0};
+    shell_connector_max_a=settings.max_charge_a;shell_grid_a=settings.grid_limit_a;shell_limits_code=200;
+    wallbox_at=evcc_shell_at=shell_limits_at=1000;evcc_shell_http_code=200;
+    evcc_shell.http_control=(shell_http_sample_t){.pilot_valid=true,.pilot_a=10,.current_valid=true,.current_a=10};
+    http_tick_locked(1000);arm_wired_backup_locked(1000);
+    assert(http_regulator.running&&target_locked(1000)==10);
+    assert(wired_backup_armed==(backup&&!plan));
+
+    if(timeout){evcc_shell_http_code=504;evcc_shell_at=0;}
+    int64_t first=timeout?2000:1000+SHELL_HTTP_TRIAL_TTL_MS;
+    for(sample_at=first;sample_at<=first+120000;sample_at+=1000){
+        wallbox_at=sample_at;
+        if(!uart_first)http_tick_locked(sample_at);
+        float request=uart_request_locked();
+        assert(!http_regulator.running&&http_regulator.network_lost_at&&!http_regulator.control.fault);
+        assert(request==((backup&&!plan)?settings.max_charge_a:0));
+        assert(shell_decides_locked(sample_at,request)==(backup&&native&&!plan));
+        if(uart_first)http_tick_locked(sample_at);
+        assert(settings.enabled&&charge_plan.active==plan);
+    }
+    evcc_shell_http_code=200;evcc_shell_at=wallbox_at=sample_at;
+    /* A recovery poll can arrive immediately before a UART request. Keep
+       the outage policy until the controller takes ownership again. */
+    assert(uart_request_locked()==((backup&&!plan)?settings.max_charge_a:0));
+    http_tick_locked(sample_at);
+    assert(http_regulator.running&&uart_request_locked()==10&&charge_plan.active==plan);
+
+    /* New samples must not revive a user's explicit stop during a later outage. */
+    evcc_shell_at=0;evcc_shell_http_code=0;http_tick_locked(++sample_at);
+    settings.enabled=false;http_tick_locked(++sample_at);
+    evcc_shell_http_code=200;evcc_shell_at=++sample_at;http_tick_locked(sample_at);
+    assert(!settings.enabled&&!http_regulator.running&&uart_request_locked()==0);
+    charge_plan.active=false;wired_backup_armed=false;
+}
+static void http_hard_faults(void){
+    for(unsigned fault=0;fault<3;fault++){
+        fixture(3);settings.shell_http_control_enabled=true;http_regulator=(shell_http_runtime_t){0};
+        evcc_shell.http_control=(shell_http_sample_t){.pilot_valid=true,.pilot_a=10};
+        evcc_shell_http_code=200;http_tick_locked(1000);
+        evcc_shell_http_code=0;evcc_shell_at=0;http_tick_locked(2000);
+        assert(http_regulator.network_lost_at&&!http_regulator.control.fault);
+        evcc_shell_http_code=fault==0?401:200;evcc_shell_at=fault==0?0:3000;
+        if(fault==1)evcc_shell.state='F';
+        if(fault==2)evcc_shell.http_control.pilot_valid=false;
+        http_transport_step_locked(3000);
+        assert(http_regulator.control.fault);
+        /* Even another valid poll before the controller tick cannot mask the fault. */
+        evcc_shell_http_code=200;evcc_shell_at=4000;evcc_shell.state='C';evcc_shell.http_control.pilot_valid=true;
+        http_tick_locked(4000);assert(!settings.enabled&&settings.mode==MODE_OFF&&target_locked(4000)==0);
+    }
+    http_regulator=(shell_http_runtime_t){0};
+}
 int main(int argc,char **argv){
+    for(int order=0;order<2;order++)for(int timeout=0;timeout<2;timeout++){
+        http_outage(false,false,false,order,timeout);
+        http_outage(true,true,false,order,timeout);
+        http_outage(true,false,false,order,timeout);
+        http_outage(true,true,true,order,timeout);
+    }
+    http_hard_faults();
     native_shell_outage();
     puts("PASS: 150 unanswered polls, no fake transmit timestamps, resume on recovery, stop and fault");
     wired_router_outage(false,false,false,argc==2&&!strcmp(argv[1],"--realtime"));

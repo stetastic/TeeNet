@@ -266,10 +266,14 @@ class Bridge {
         } catch (error) {
             await this.state('info.lastError', error.message);
             if (!this.pending) await this.state('info.commandStatus', 'Nicht gesendet');
-            const actual = this.cache.get(CONTROL_FEEDBACK[key]);
+            const feedback = CONTROL_FEEDBACK[key];
+            const actual = this.cache.get(feedback);
             // Keep an earlier pending write intact if a user writes again too soon.
             if (this.pending?.key === key) await this.io.setStateAsync(`control.${key}`, { val: this.pending.value, ack: false });
-            else await this.state(`control.${key}`, actual?.value ?? null, actual && this.live() ? 0 : 0x02);
+            else {
+                const q = actual?.value === null ? 0x40 : this.live() && this.freshFeedback(feedback) ? 0 : 0x02;
+                await this.state(`control.${key}`, actual?.value ?? null, q);
+            }
         }
     }
 
@@ -278,7 +282,7 @@ class Bridge {
         const pending = this.pending;
         this.pending = null;
         const actual = this.cache.get(CONTROL_FEEDBACK[pending.key]);
-        await this.state(`control.${pending.key}`, ok ? pending.value : actual?.value ?? null, ok ? 0 : 0x02);
+        await this.state(`control.${pending.key}`, ok ? pending.value : actual?.value ?? null, ok ? 0 : actual?.value === null ? 0x40 : 0x02);
         await this.state('info.commandStatus', ok ? 'Rückmeldung bestätigt' : 'Nicht bestätigt');
         await this.state('info.lastError', error);
     }

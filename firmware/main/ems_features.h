@@ -31,6 +31,7 @@ typedef struct {
     int64_t deadline_s;
 } charge_plan_t;
 bool charge_plan_start(charge_plan_t *p, float target_kwh, int64_t deadline_s, int64_t now_s, double total_wh);
+void charge_plan_account_energy(charge_plan_t *p, bool permitted, double total_wh);
 plan_phase_t charge_plan_step(charge_plan_t *p, int64_t now_s, bool clock_ok, bool permitted,
                              double total_wh, float maximum_kw);
 const char *charge_plan_phase_name(plan_phase_t phase);

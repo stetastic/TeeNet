@@ -30,6 +30,8 @@ enum {PHASE_READY,PHASE_STOPPING};static unsigned phase_state=PHASE_READY;
 static int64_t wallbox_at=100000,meter_at=100000,actual_at=100000,house_power_at=100000;
 static float house_power_w;
 static bool feedback_ready(int64_t now){(void)now;return meter_ready;}
+static bool http_ready;
+static bool http_regulation_ready_locked(int64_t now){(void)now;return http_ready;}
 static int64_t wallbox_meter_ttl(void){return 5000;}
 static int64_t house_meter_ttl(void){return 5000;}
 static unsigned plan_revision;
@@ -72,6 +74,9 @@ int main(void){
  const char *start="{\"slot\":1,\"current_soc\":20,\"target_soc\":80,\"deadline_epoch\":1793314400}";
  fixture();settings.control_verified=false;httpd_req_t r={start,0};vehicle_plan_post(&r);assert(r.status==200&&settings.enabled&&charge_plan.active&&fabsf(charge_plan.target_wh-40000)<.01);
  assert(vehicle_plan.slot==0&&!strcmp(vehicle_plan.card,"CARD-A")&&!vehicle_plan.identity[0]);
+ fixture();settings.shell_http_control_enabled=true;meter_ready=false;http_ready=false;
+ r=(httpd_req_t){start,0};vehicle_plan_post(&r);assert(r.status==400&&!settings.enabled);
+ http_ready=true;r=(httpd_req_t){start,0};vehicle_plan_post(&r);assert(r.status==200&&settings.enabled&&vehicle_plan.active);meter_ready=true;
  fixture();settings.vehicle_fixed_profile=1;evcc_shell.session=(vehicle_session_t){0};vehicles.rows[0].cards[0][0]=0;
  r=(httpd_req_t){start,0};vehicle_plan_post(&r);assert(r.status==200&&settings.enabled&&charge_plan.active&&!vehicle_plan.card[0]);
  evcc_shell.state='C';strcpy(evcc_shell.session.identity,"FIRST-CHARGE");vehicle_plan_step_locked(test_now);assert(settings.enabled&&!strcmp(vehicle_plan.identity,"FIRST-CHARGE"));

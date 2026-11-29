@@ -578,7 +578,7 @@ static bool feedback_ready(int64_t now) {
     return meter_ready && (!network_wallbox_meter() || fresh(now,actual_at,wallbox_meter_ttl()));
 }
 static bool http_regulation_ready_locked(int64_t now) {
-    return !evcc_control.configured&&shell_vehicle_fresh(&evcc_shell,evcc_shell_at,now)&&evcc_shell.state!='F'&&
+    return !evcc_control.configured&&!http_regulator.network_lost_at&&shell_vehicle_fresh(&evcc_shell,evcc_shell_at,now)&&evcc_shell.state!='F'&&
         shell_http_trial_fresh(&evcc_shell.http_control,evcc_shell_at,now)&&!http_regulator.control.fault;
 }
 static bool control_currents_locked(int64_t now,float out[3]) {
@@ -822,6 +822,21 @@ static bool wired_backup_locked(int64_t now){
         (phase_shelly_rechecking&&!phase_shelly_backup_position_locked(now));
 }
 
+/* The UART can be polled before the next controller tick. Distinguish a
+   missing HTTP response from an actual device fault before either uses it. */
+static void http_transport_step_locked(int64_t now){
+    if(!settings.shell_http_control_enabled||(!http_regulator.running&&!http_regulator.network_lost_at)||
+       http_regulator.control.fault)return;
+    bool missing=shell_http_missing_response(evcc_shell_http_code);
+    if(!missing&&(evcc_shell_http_code!=200||!shell_vehicle_fresh(&evcc_shell,evcc_shell_at,evcc_shell_at)||
+       evcc_shell.state=='F'||!shell_http_trial_fresh(&evcc_shell.http_control,evcc_shell_at,evcc_shell_at))){
+        shell_http_trial_fail(&http_regulator.control);
+        return;
+    }
+    if(http_regulator.running&&(missing||now-evcc_shell_at>=SHELL_HTTP_TRIAL_TTL_MS))
+        shell_http_network_lost(&http_regulator,now);
+}
+
 static bool charge_position_ready_locked(int64_t now){
     return !settings.phase_switch_enabled||(!phase_idle_inhibit&&
         (phase_state==PHASE_READY||phase_shelly_backup_position_locked(now)));
@@ -978,6 +993,7 @@ static const char *block_reason_locked(int64_t now) {
     if(charge_guard_blocked(&charge_guard,now)) return "charge_retry";
 
     if(settings.mode==MODE_MANUAL && settings.manual_current_a<active_min_a()) return "manual_stop";
+    if(settings.shell_http_control_enabled&&http_regulator.network_lost_at)return "http_wait";
 
     if(settings.mode==MODE_PV && settings.battery_protect && pv_control.target_a<=0 && settings.pv_surplus_a<active_min_a()) {
         if(!fresh(now,battery_soc_at,EMS_INPUT_TTL))return "battery_stale";
@@ -1028,11 +1044,17 @@ static void grid_guard_report_locked(int64_t now,float reported[3]) {
 
 #include "diagnostic_storage.inc"
 
+/* A permission ceiling is not a setpoint while the Shell chooses its own current. */
+static float reported_target_locked(int64_t now) {
+    float permitted=target_locked(now);
+    return shell_decides_locked(now,permitted)?NAN:permitted;
+}
+
 /* Caller holds state_lock. Flash persistence is batched outside this lock. */
 static void event_locked(const char *reason) {
     int64_t epoch,midnight,now=now_ms();bool clock_ok=calendar(&epoch,&midnight)!=0;
     ems_event_add(&event_log,reason,clock_ok?epoch/1000:0,now/1000,
-        target_locked(now)*ems_phase_voltage_sum(&settings,settings.charge_phases)/1000,
+        reported_target_locked(now)*ems_phase_voltage_sum(&settings,settings.charge_phases)*settings.power_factor/1000,
         fresh(now,meter_at,wallbox_meter_ttl())?estimated_charge_power(&settings,meter_a)/1000:NAN,
         fresh(now,house_power_at,house_meter_ttl())?house_power_w/1000:NAN,
         fresh(now,battery_soc_at,EMS_INPUT_TTL)?battery_soc:NAN);
@@ -1259,7 +1281,9 @@ static void wallbox_task(void *arg) {
 
         float currents[3]; bool house_ok=fresh(now_ms(),house_power_at,house_meter_ttl());
 
-        int64_t report_now=now_ms();float request=target_locked(report_now);
+        int64_t report_now=now_ms();
+        http_transport_step_locked(report_now);
+        float request=target_locked(report_now);
         control_report(&settings,actual_a,request,house_power_w,house_ok,currents);
         bool private_smoothed=false;
 #if CONFIG_TEE_HTTP_CONTROL_TRIAL
@@ -1590,8 +1614,14 @@ static cJSON *status_json_profile(bool include_token,bool include_diagnostics) {
         hardware_config_change_allowed(settings.enabled||(evcc_control.configured&&evcc_control.enabled),
             phase_config_quiescent_locked(),actual_at>0||meter_at>0,
             fresh(now,actual_at,wallbox_meter_ttl()),actual_a));
-    const esp_app_desc_t *app_description=esp_app_get_description();char app_hash[65];
-    for(unsigned i=0;i<32;i++)snprintf(app_hash+i*2,3,"%02x",app_description->app_elf_sha256[i]);
+    static const char hex_digits[]="0123456789abcdef";
+    const uint8_t *digest=esp_app_get_description()->app_elf_sha256;
+    char app_hash[65];
+    for(unsigned i=0;i<32;i++){
+        app_hash[2*i]=hex_digits[digest[i]>>4];
+        app_hash[2*i+1]=hex_digits[digest[i]&15];
+    }
+    app_hash[64]='\0';
     cJSON_AddStringToObject(o,"app_elf_sha256",app_hash);
     cJSON_AddNumberToObject(o,"ota_max_bytes",EMS_OTA_PARTITION_BYTES);
     cJSON_AddBoolToObject(o,"diagnostic_storage_ok",fault_storage_ok);
@@ -1828,8 +1858,8 @@ static cJSON *status_json_profile(bool include_token,bool include_diagnostics) {
 
     cJSON_AddNumberToObject(o,"grid_limit_a",settings.grid_limit_a); cJSON_AddNumberToObject(o,"max_charge_a",settings.max_charge_a);
 
-    float permitted=target_locked(now);bool shell_decides=shell_decides_locked(now,permitted);
-    cJSON_AddNumberToObject(o,"current_a",settings.manual_current_a); nullable(o,"target_current_a",permitted,!shell_decides);
+    float reported_target=reported_target_locked(now);
+    cJSON_AddNumberToObject(o,"current_a",settings.manual_current_a); nullable(o,"target_current_a",reported_target,isfinite(reported_target));
     cJSON_AddNumberToObject(o,"manual_power_kw",settings.manual_current_a*ems_phase_voltage_sum(&settings,settings.manual_phases)*settings.power_factor/1000);
 
     cJSON_AddBoolToObject(o,"stop_requested",target_locked(now)<=0);
@@ -1896,7 +1926,7 @@ static cJSON *status_json_profile(bool include_token,bool include_diagnostics) {
 
     json_add_owned_to_object(o,"meter_a",number_array(meter_a,3,meter_ok)); json_add_owned_to_object(o,"actual_a",number_array(actual_a,3,actual_ok));
 
-    json_add_owned_to_object(o,"reported_a",number_array(reported,3,!shell_decides));
+    json_add_owned_to_object(o,"reported_a",number_array(reported,3,isfinite(reported_target)));
 
     nullable(o,"estimate_w",estimated_charge_power(&settings,meter_a),meter_ok);
 
@@ -3828,9 +3858,7 @@ static void status_task(void *arg) {
         if(evcc_control.configured && !evcc_control.enabled && settings.enabled) {
             settings.enabled=false;settings.mode=MODE_OFF;
         }
-        if(settings.shell_http_control_enabled&&wired_backup_armed&&http_regulator.running&&
-           (shell_http_missing_response(evcc_shell_http_code)||(evcc_shell_http_code==200&&evcc_shell_at>0&&now-evcc_shell_at>=SHELL_HTTP_TRIAL_TTL_MS)))
-            shell_http_network_lost(&http_regulator,now);
+        http_transport_step_locked(now);
         if(!shell_http_runtime_tick(&http_regulator,settings.shell_http_control_enabled,settings.enabled,
             settings.current_offset_a,&evcc_shell.http_control,evcc_shell_at,now,
             !evcc_control.configured&&shell_vehicle_fresh(&evcc_shell,evcc_shell_at,now)&&evcc_shell.state!='F')){
@@ -3879,7 +3907,8 @@ static void status_task(void *arg) {
 
         bool counter_enabled=evcc_control.configured||settings.shell_setup_host[0]||shell_active_host[0];
         charge_counter_input_t counter_input={.fresh=evcc_shell_at>0&&now>=evcc_shell_at&&now-evcc_shell_at<EVCC_SHELL_TTL_MS,
-            .present=evcc_shell.session.present,.idle=evcc_shell.state=='A',.host=evcc_control.configured?evcc_host:shell_active_host[0]?shell_active_host:settings.shell_setup_host,
+            .present=evcc_shell.session.present,.idle=evcc_shell.state=='A',.paused=evcc_shell.state=='B'||evcc_shell.state=='D',
+            .host=evcc_control.configured?evcc_host:shell_active_host[0]?shell_active_host:settings.shell_setup_host,
             .identity=evcc_shell.session.identity,.card=evcc_shell.session.card,.energy_valid=evcc_shell.session.energy_valid,.raw_wh=evcc_shell.session.consumed_wh,
             .sample_ms=evcc_shell_at,.now_ms=now,.epoch_ms=date?epoch:0};
         charge_counter_delta_t counter_delta=charge_counter_step(&charge_counter,counter_enabled,&counter_input);
@@ -3894,7 +3923,7 @@ static void status_task(void *arg) {
         plan_phase_t previous_plan=plan_phase;
         float maximum_kw=charge_plan_maximum_kw(&settings,house_currents_ready_locked(now),evu_contact.stable);
         vehicle_estimate_step_locked(now);vehicle_plan_step_locked(now);maximum_kw=vehicle_plan_maximum_locked(maximum_kw);
-        if(soc_goal_step(&soc_goal,&charge_plan,settings.enabled,plan_car_soc_locked(now))){plan_dirty=true;plan_revision++;}
+        if(soc_goal_step(&soc_goal,&charge_plan,settings.enabled,plan_car_soc_locked(now),energy.store.total_wh[0])){plan_dirty=true;plan_revision++;}
         if(soc_goal.manual)maximum_kw=fminf(maximum_kw,settings.manual_current_a*ems_phase_voltage_sum(&settings,settings.manual_phases)/1000);
         plan_phase=charge_plan_step(&charge_plan,epoch/1000,date!=0,settings.enabled,
             energy.store.total_wh[0],maximum_kw);
@@ -3915,12 +3944,13 @@ static void status_task(void *arg) {
             (curve_power||fresh(now,meter_at,wallbox_meter_ttl()));
         bool curve_flow=actual_a[0]>=1||actual_a[1]>=1||actual_a[2]>=1;
         bool curve_finished=fresh(now,evcc_shell_at,EVCC_SHELL_TTL_MS)&&(evcc_shell.state=='A'||evcc_shell.state=='D');
+        float reported_target_w=reported_target_locked(now)*ems_phase_voltage_sum(&settings,settings.charge_phases)*settings.power_factor;
         charge_curve_step(&charge_curve,(uint32_t)(now/1000),date?(uint32_t)(epoch/1000):0,
             settings.enabled,curve_finished,curve_fresh,curve_flow,curve_power?wallbox_w:(float)power[0],
-            target_locked(now)*ems_phase_voltage_sum(&settings,settings.charge_phases)*settings.power_factor);
+            reported_target_w);
         uint32_t previous_event_sequence=event_log.sequence;
         ems_event_observe(&event_log,block_reason_locked(now),date?epoch/1000:0,now/1000,
-            target_locked(now)*ems_phase_voltage_sum(&settings,settings.charge_phases)/1000,
+            reported_target_w/1000,
             fresh(now,meter_at,wallbox_meter_ttl())?power[0]/1000:NAN,
             fresh(now,house_power_at,house_meter_ttl())?house_power_w/1000:NAN,
             fresh(now,battery_soc_at,EMS_INPUT_TTL)?battery_soc:NAN);

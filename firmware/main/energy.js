@@ -295,11 +295,11 @@ if(typeof window!=='undefined')window.TeeNetWallboxDisplay={reading:wallboxDispl
   const s=state||{},fresh=connected&&s.feedback_ok,display=wallboxDisplayReading(s,connected);
   put('[data-expanded-status]',connected?(document.getElementById('charging')?.textContent||'—')+' · '+(s.charge_phases===1?'1-phasig':s.charge_phases===3?'3-phasig':'Phasen unbekannt'):'Gerät nicht erreichbar');
   put('[data-expanded-power-label]',display.http?'Leistung · geschätzt':'Istleistung');
-  put('[data-expanded-power]',format(display.http?(display.power_w===null?null:display.power_w/1000):fresh?(s.wallbox_w??s.estimate_w)/1000:null,'kW'));
+  put('[data-expanded-power]',format(display.power_w===null?null:display.power_w/1000,'kW'));
   panel.querySelector('[data-expanded-estimate-current-wrap]').hidden=!display.http;
   put('[data-expanded-estimate-current]',display.phase_a&&[1,3].includes(s.charge_phases)?display.phase_a.slice(0,s.charge_phases).map(a=>format(a,'A',1)).join(' / '):'—');
   const factor=s.power_per_amp_kw??(s.charge_phases===1?s.single_power_per_amp_kw:s.three_power_per_amp_kw);
-  put('[data-expanded-target]',format(connected?s.target_current_a*factor:null,'kW'));
+  put('[data-expanded-target]',format(connected&&Number.isFinite(s.target_current_a)&&Number.isFinite(factor)?s.target_current_a*factor:null,'kW'));
   put('[data-expanded-current]',format(connected?s.target_current_a:null,'A'));
   put('[data-expanded-preset]',format(connected?s.manual_power_kw:null,'kW'));
   const voltages=connected&&s.meter_ok&&['wallbox_meter','private'].includes(s.charging_voltage_source)?s.charging_voltage_v:[];

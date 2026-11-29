@@ -33,10 +33,11 @@ static inline float soc_goal_estimate(const soc_goal_t *g,const charge_plan_t *p
     if(soc_value_valid(measured))return measured;
     return fminf(100,g->last_soc+(p->delivered_wh-g->anchor_wh)*g->efficiency/(g->capacity_kwh*10));
 }
-static inline bool soc_goal_step(soc_goal_t *g,charge_plan_t *p,bool enabled,float measured){
+static inline bool soc_goal_step(soc_goal_t *g,charge_plan_t *p,bool enabled,float measured,double total_wh){
     if(!g->active||!p->active||!enabled||!soc_value_valid(measured))return false;
     if(measured>=g->target_soc){p->delivered_wh=p->target_wh;return true;}
     if(fabsf(measured-g->last_soc)<.1f)return false;
+    charge_plan_account_energy(p,true,total_wh);
     p->target_wh=p->delivered_wh+g->capacity_kwh*(g->target_soc-measured)*10/g->efficiency;
     g->last_soc=measured;g->anchor_wh=p->delivered_wh;return true;
 }

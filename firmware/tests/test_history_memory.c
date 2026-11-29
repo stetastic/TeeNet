@@ -81,6 +81,8 @@ int main(void){
         int n=200-i;energy.history[n%EMS_HISTORY]=(energy_point_t){.minute=n,.wh={30,45},.covered_ms={60000,60000}};
     }
     energy.history[200%EMS_HISTORY].covered_ms[1]=0;
+    double fractional_w=21998.1234;
+    energy.history[199%EMS_HISTORY].wh[1]=fractional_w/60;
     for(unsigned i=0;i<512;i++){
         flash_rows[i]=(charge_session_t){.id=i+1,.grid_wh=1500,.solar_wh=500,.cost_eur=.52f,
             .grid_cost_eur=.5f,.solar_cost_eur=.02f,.start_epoch=1700000000+i,
@@ -98,10 +100,13 @@ int main(void){
         if(route!=2&&route!=3){
             cJSON *tree=cJSON_Parse(body);assert(tree);
             if(route==0){
+                assert(sizeof(((history_snapshot_t *)0)->watts)==EMS_HISTORY*EMS_SOURCES*sizeof(float));
+                assert(full_peak==sizeof(history_snapshot_t));
                 cJSON *points=field(tree,"points"),*days=field(tree,"days");
                 assert(cJSON_GetArraySize(points)==120&&cJSON_GetArraySize(days)==30);
                 assert(field(cJSON_GetArrayItem(points,0),"age_min")->valueint==119);
                 assert(field(cJSON_GetArrayItem(points,0),"estimate_w")->valueint==1800);
+                assert(fabs(field(cJSON_GetArrayItem(points,118),"wallbox_w")->valuedouble-fractional_w)<.001);
                 assert(cJSON_IsNull(field(cJSON_GetArrayItem(points,119),"wallbox_w")));
                 assert(field(cJSON_GetArrayItem(days,0),"date")->valueint==20261101);
                 assert(field(cJSON_GetArrayItem(days,29),"date")->valueint==20261130);
