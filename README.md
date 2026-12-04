@@ -17,11 +17,7 @@ Optional: Shelly 3EM als Wallbox-Zähler, Hausanschlusszähler für PV-Laden und
 
 ## Neu in 1.30
 
-**Schneller von 11 auf 6 kW mit Shelly Pro 3EM oder 3EM Gen3 als Wallboxzähler.** Beim dreiphasigen manuellen Laden nimmt TeeNet die Absenkung früher zurück, sobald der gemessene Ladestrom auf den Sollwert zuläuft.
-
-| Rücksprung von 11 auf 6 kW | Bisher | Neu in 1.30 |
-| --- | ---: | ---: |
-| Zeit bis dauerhaft im Zielbereich (Median) | 66,4 s | 30,6 s |
+- Schnellere Regelung von 11 auf 6 kW in 31 statt bisher 66 Sekunden.
 
 **Außerdem in 1.30**
 
