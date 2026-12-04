@@ -64,10 +64,67 @@ static esp_err_t shell_scan_post(httpd_req_t *req) {
     if(!shell_scan_start())return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"Suche nicht verfuegbar; WLAN oder laufende Suche pruefen.");
     return shell_scan_get(req);
 }
+static void plug_autostart_on_sample_locked(int64_t *unplugged_at,const evcc_shell_t *sample,int64_t now) {
+    int64_t previous_idle=*unplugged_at;
+    bool configured=settings.plug_autostart_enabled && (settings.shell_limits_auto || settings.shell_setup_host[0]);
+    if(!shell_plug_edge(unplugged_at,configured && !evcc_control.configured?sample:NULL,now))return;
+    if(settings.enabled || !terms_accepted || evcc_configuring || charge_plan.active || vehicle_plan.active ||
+       backup_in_progress || restart_pending() || restarting || ota_in_progress ||
+       phase_test_active || phase_config_saving || phase_mqtt_saving || phase_state==PHASE_FAULT ||
+       charge_guard_blocked(&charge_guard,now) || (settings.shell_http_control_enabled && http_regulator.control.fault))return;
+    if(settings.evu_input_enabled && (!contact_gpio_ready || (evu_contact.stable && settings.evu_limit_a<=0)))return;
+    control_mode_t mode=settings.plug_autostart_mode;
+    if(settings.external_mode_input_enabled){
+        if(!contact_gpio_ready)return;
+        mode=mode_contact.stable?MODE_PV:MODE_MANUAL;
+    }
+    if(mode==MODE_PV){
+        if(settings.basic_mode || !settings.zero_feed_enabled)return;
+    }else if(mode==MODE_MANUAL){
+        if(settings.manual_current_a<settings.min_charge_a)return;
+    }else return;
+    /* A connected Shell may publish its first pilot one poll later. Keep only
+       the original idle timestamp so a missing pilot cannot extend this edge. */
+    if(settings.shell_http_control_enabled && !shell_http_trial_fresh(&sample->http_control,now,now)){
+        *unplugged_at=previous_idle;return;
+    }
+    if(mode==MODE_MANUAL){
+        settings.manual_current_a=fminf(settings.max_charge_a,fmaxf(settings.manual_current_a,
+            manual_minimum_current_a(&settings,settings.manual_phases)));
+    }
+
+    int64_t epoch,midnight;
+    uint32_t date=calendar(&epoch,&midnight);
+    restore_control_memory_locked(now,date?epoch:0,true);
+    control_mode_t previous=settings.mode;
+    settings.mode=mode;settings.enabled=true;plug_autostart_running=true;
+    phase_idle_inhibit=false;phase_idle_unplugged_at=0;
+    phase_attempt_at=phase_no_load_since=0;
+    memset(&wallbox_meter_hold,0,sizeof(wallbox_meter_hold));
+    memset(&http_regulator,0,sizeof(http_regulator));
+    memset(&manual_filter,0,sizeof(manual_filter));
+    mode_transition_locked(previous,0,now);
+    event_locked("plug_autostart");
+}
+static void plug_autostart_unplug_locked(const evcc_shell_t *sample,int64_t now) {
+    if(!plug_autostart_running)return;
+    if(!settings.enabled || evcc_control.configured || charge_plan.active || vehicle_plan.active){
+        plug_autostart_running=false;return;
+    }
+    if(!sample->unplugged || now<=0)return;
+    control_mode_t previous=settings.mode;
+    plug_autostart_running=false;
+    settings.enabled=false;settings.mode=MODE_OFF;wired_backup_armed=false;
+    phase_idle_unplugged_at=0;
+    memset(&wallbox_meter_hold,0,sizeof(wallbox_meter_hold));
+    mode_transition_locked(previous,0,now);
+    event_locked("plug_removed");
+}
 static void shell_limits_task(void *arg) {
     (void)arg;int64_t next_read=0,next_vehicle=0,next_search=0;unsigned failures=0,vehicle_failures=0,search_attempts=0;
     uint32_t generation=UINT32_MAX;
-    bool previous_limits=false;char previous_host[64]="";
+    bool previous_limits=false;char previous_host[64]="",vehicle_host[64]="";
+    int64_t unplugged_at=0;
     while(true) {
         LOCK();bool available=wifi_online && !restarting && !ota_in_progress;
         bool evcc=evcc_control.configured,limits=settings.shell_limits_auto,http_control=settings.shell_http_control_enabled;
@@ -76,9 +133,9 @@ static void shell_limits_task(void *arg) {
         char host[64];strcpy(host,shell_active_host[0]?shell_active_host:settings.shell_setup_host);
         if((!host[0] || failures>=3) && shell_found_count==1){strcpy(host,shell_found_host[0]);}
         if(evcc)strcpy(host,evcc_host);
-        bool profiles=vehicles.enabled;bool vehicle=(evcc||limits||profiles||configured_host[0])&&host[0];
+        bool profiles=vehicles.enabled;bool vehicle=(evcc||limits||profiles||plug_autostart_running||configured_host[0])&&host[0];
         UNLOCK();
-        if(turn!=generation){generation=turn;next_vehicle=0;vehicle_failures=0;}
+        if(turn!=generation){generation=turn;next_vehicle=0;vehicle_failures=0;unplugged_at=0;}
         if(limits!=previous_limits || strcmp(configured_host,previous_host)){
             previous_limits=limits;strcpy(previous_host,configured_host);next_read=next_vehicle=next_search=0;
             failures=vehicle_failures=search_attempts=0;
@@ -93,15 +150,18 @@ static void shell_limits_task(void *arg) {
             bool same=turn==evcc_poll_generation;
             bool same_limits=same && settings.shell_limits_auto==limits && !strcmp(settings.shell_setup_host,configured_host);
             bool same_vehicle=same && ((evcc && evcc_control.configured && !strcmp(host,evcc_host)) ||
-                (!evcc && ((limits && settings.shell_limits_auto)||(profiles&&vehicles.enabled)||configured_host[0]) && !strcmp(settings.shell_setup_host,configured_host)));
+                (!evcc && ((limits && settings.shell_limits_auto)||(profiles&&vehicles.enabled)||plug_autostart_running||configured_host[0]) && !strcmp(settings.shell_setup_host,configured_host)));
             if(vehicle && same_vehicle) {
                 int64_t sample_at=code==200?now_ms():0;
+                if(strcmp(vehicle_host,host)){strcpy(vehicle_host,host);unplugged_at=0;phase_idle_unplugged_at=0;}
                 bool idle=settings.shell_http_control_enabled&&telemetry_http_idle(sample.state,sample.raw,
                     sample.session.present,sample.http_control.current_valid,sample.http_control.current_a);
                 telemetry_idle_sample(&telemetry_shell_idle,evcc_shell_at,sample_at,EVCC_SHELL_TTL_MS,
                                       settings.enabled||evcc_control.enabled,idle);
                 evcc_shell=sample;evcc_shell_http_code=code;
                 evcc_shell_at=sample_at;
+                plug_autostart_unplug_locked(&sample,sample_at);
+                plug_autostart_on_sample_locked(&unplugged_at,&sample,sample_at);
                 http_transport_step_locked(now_ms());
 #if CONFIG_TEE_HTTP_CONTROL_TRIAL
                 if(code==200)trial_http_sequence++;

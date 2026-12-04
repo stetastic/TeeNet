@@ -23,7 +23,8 @@ static size_t schema_size(unsigned v){
         case 37:n=offsetof(settings_t,shell_http_control_enabled);break;
         case 38:n=offsetof(settings_t,grid_backup_enabled);break;
         case 39:n=offsetof(settings_t,shell_native_fallback);break;
-        case 40:n=sizeof(settings_t);break;
+        case 40:n=offsetof(settings_t,plug_autostart_enabled);break;
+        case 41:n=sizeof(settings_t);break;
         default:assert(0);
     }
     return (n+3)&~(size_t)3;
@@ -35,6 +36,8 @@ int main(void){
         settings_t stored,decoded;settings_defaults(&stored);
         stored.version=version;stored.basic_mode=false;stored.grid_backup_enabled=true;
         stored.shell_native_fallback=true;
+        stored.plug_autostart_enabled=low;stored.plug_autostart_mode=MODE_PV;
+        stored.shell_limits_auto=true;stored.zero_feed_enabled=true;
         stored.relay_board_enabled=true;stored.phase_switch_enabled=true;stored.relay1_mode=3;
         stored.relay_active_low=low;stored.phase_feedback_closed_is_single=closed_single;
         strcpy(stored.wifi_ssid,"Existing network");strcpy(stored.wifi_password,"Existing secret");
@@ -42,6 +45,8 @@ int main(void){
         assert(settings_decode(&stored,schema_size(version),&decoded));
         assert(decoded.grid_backup_enabled==(version>=39));
         assert(decoded.shell_native_fallback==(version>=40));
+        assert(decoded.plug_autostart_enabled==(version<41||low));
+        assert(decoded.plug_autostart_mode==(version>=41?MODE_PV:MODE_MANUAL));
         if(decoded.relay_active_low!=(bool)low){fprintf(stderr,"schema %u changed relay polarity\n",version);assert(0);}
         assert(!decoded.phase_feedback_closed_is_single);
         assert(!strcmp(decoded.wifi_ssid,stored.wifi_ssid)&&!strcmp(decoded.wifi_password,stored.wifi_password));

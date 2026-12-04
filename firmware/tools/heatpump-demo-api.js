@@ -62,7 +62,7 @@
     const publishing=ok&&cfg.heatpump_publish_enabled&&mqttReady;
     return {heatpump_enabled:enabled,heatpump_ok:ok,heatpump_w:watts,heatpump_source:cfg.heatpump_source,heatpump_age_s:ok?age:null,heatpump_publish_enabled:cfg.heatpump_publish_enabled,heatpump_publish_ok:publishing,heatpump_mqtt_topic:cfg.heatpump_output_topic,heatpump_input_topic:cfg.heatpump_input_topic,heatpump_published_w:publishing?watts:null,heatpump_demo:true};
   }
-  window.TeeNetHeatpumpDemo={simulation:true};
+  window.TeeNetHeatpumpDemo={simulation:true,physicalWatts};
   window.fetch=async(input,options={})=>{
     const url=new URL(typeof input==='string'?input:input.url,location.origin);
     if(url.origin!==location.origin)return previous(input,options);

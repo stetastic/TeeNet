@@ -1,6 +1,6 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const source=fs.readFileSync('main/dashboard.js','utf8');
-const start=source.indexOf('let statusPromise=null'),end=source.indexOf('\nasync function loadHistory(',start);
+const start=source.indexOf('let statusPromise=null'),end=source.indexOf('\nfunction statisticsVisible()',start);
 assert(start>0&&end>start,'test the actual dashboard status polling functions');
 const pollingSource=source.slice(start,end);
 const compactPath='/api/status?profile=dashboard',fullPath='/api/status';

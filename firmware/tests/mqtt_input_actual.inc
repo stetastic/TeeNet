@@ -119,7 +119,7 @@ static bool mqtt_input(const char *suffix,const char *payload) {
 
     } else parsed=false;
 
-    bool ok=parsed && apply_control(o); cJSON_Delete(o); return ok;
+    bool ok=parsed && apply_control(o,NULL); cJSON_Delete(o); return ok;
 
 }
 

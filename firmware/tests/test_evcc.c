@@ -4,9 +4,54 @@
 #include <stdio.h>
 #include <string.h>
 
+static void test_connector_fault_during_plug(void) {
+    const char *faults[]={"Faulted","ERROR","Unavailable","OFF"};
+    const char *car_states[]={"idle","Charging","SuspendedEV"};
+    for(size_t f=0;f<sizeof(faults)/sizeof(faults[0]);f++){
+        for(size_t c=0;c<sizeof(car_states)/sizeof(car_states[0]);c++){
+            char body[200];
+            snprintf(body,sizeof(body),"{\"connectors\":[{\"id\":1,\"status\":\"%s\","
+                     "\"transaction\":{\"status\":\"CHARGING\",\"statusCar\":\"%s\"}}]}",faults[f],car_states[c]);
+            int64_t last_unplugged=1000;
+            evcc_shell_t sample;
+            assert(evcc_shell_parse(body,&sample));
+            assert(!shell_plug_edge(&last_unplugged,&sample,2000));
+            assert(sample.state=='F'&&!strcmp(sample.raw,faults[f])&&!sample.http_control.car_charging);
+            assert(evcc_shell_fresh(&sample,2000,2001));
+            evcc_shell_t connected={.state='B'};
+            assert(!shell_plug_edge(&last_unplugged,&connected,3000));
+        }
+    }
+}
+
 int main(void) {
+    test_connector_fault_during_plug();
     evcc_shell_t s;
+    int64_t unplugged_at=0;
+    evcc_shell_t plugged={.state='B'};
+    assert(!shell_plug_edge(&unplugged_at,&plugged,1000)); /* already plugged at boot */
+    const char *invalid_idle[]={
+        "{\"id\":1}", "{\"id\":1,\"status\":\"ON\"}", "{\"id\":1,\"status\":\"UNKNOWN\"}",
+        "{\"id\":1,\"status\":\"ON\",\"chargingRate\":\"0kw\",\"transaction\":false}"
+    };
+    for(unsigned i=0;i<sizeof(invalid_idle)/sizeof(invalid_idle[0]);i++){
+        char json[200];snprintf(json,sizeof(json),"{\"connectors\":[%s]}",invalid_idle[i]);
+        assert(evcc_shell_parse(json,&s)&&s.state=='A'&&!s.unplugged);
+        assert(!shell_plug_edge(&unplugged_at,&s,2000));
+        assert(!shell_plug_edge(&unplugged_at,&plugged,3000));
+    }
     assert(evcc_shell_parse("{\"connectors\":[{\"id\":1,\"status\":\"ON\",\"chargingRate\":\"0kw\"}]}",&s));
+    assert(s.unplugged&&!shell_plug_edge(&unplugged_at,&s,4000));
+    assert(shell_plug_edge(&unplugged_at,&plugged,5000));
+    assert(!shell_plug_edge(&unplugged_at,&plugged,6000)); /* repeated or manually stopped */
+    assert(!shell_plug_edge(&unplugged_at,&s,7000));
+    assert(!shell_plug_edge(&unplugged_at,NULL,0)); /* failed poll or disabled option */
+    assert(!shell_plug_edge(&unplugged_at,&plugged,8000));
+    assert(!shell_plug_edge(&unplugged_at,&s,9000));
+    assert(!shell_plug_edge(&unplugged_at,&plugged,9000+EVCC_SHELL_TTL_MS));
+    assert(evcc_shell_parse("{\"connectors\":[{\"id\":1,\"status\":\"Available\"}]}",&s)&&s.unplugged);
+    assert(!shell_plug_edge(&unplugged_at,&s,30000));
+    plugged.state='C';assert(shell_plug_edge(&unplugged_at,&plugged,31000));
     assert(s.state=='A'&&!strcmp(s.reason,"ok"));
     assert(shell_vehicle_fresh(&s,100,15099));assert(!evcc_shell_fresh(&s,100,15099));
     assert(evcc_shell_parse("{\"connectors\":[{\"id\":1,\"transaction\":{\"statusCar\":\"Charging\"}}]}",&s)&&s.state=='C');

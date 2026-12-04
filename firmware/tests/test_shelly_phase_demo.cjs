@@ -33,6 +33,11 @@ function demo(store){
  assert(status.phase_test_ready);
  assert.equal((await d.post('/api/phase-test',{phases:1,pin:'4040',confirm_risk:true})).status,200);
  status=await d.read('/api/status');assert.equal(status.charge_phases,1);assert.equal(status.phase_feedback,0);assert(!status.enabled);
+ assert.equal(status.pv_preview_kw,null,'Schütztest hat keine PV-Startvorschau');
+ assert.equal(status.pv_preview_phases,null);
+ const priorMode=status.preferred_mode;
+ assert.equal((await d.post('/api/control',{preferred_mode:priorMode==='pv'?'manual':'pv'})).status,409);
+ assert.equal((await d.read('/api/status')).preferred_mode,priorMode);
  assert.equal((await d.post('/api/phase-test',{stop:true})).status,200);
  assert.equal((await d.post('/api/config',{phase_shelly_pulse:true})).status,400,'Pulse mode stays unavailable');
  for(let model=0;model<13;model++){

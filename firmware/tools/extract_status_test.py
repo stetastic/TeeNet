@@ -16,7 +16,7 @@ assert 'status_json_profile(bool include_token,bool include_diagnostics)' in ser
     '/* Generated from main/app.c and telemetry_http.inc; do not edit. */\n#include "json_owned.h"\n' + runtime + helpers + telemetry + serializer,
     encoding='utf-8',
 )
-publisher = source[source.index('static void mqtt_state(void)'):source.index('static bool apply_control(')]
+publisher = source[source.index('static void mqtt_state(void)'):source.index('static void prepare_manual_setpoint(')]
 snapshot_choice = 'full_json?status_json_profile(false,true):mqtt_status_snapshot()'
 assert snapshot_choice in publisher, 'MQTT snapshot routing missing'
 legacy_publisher = publisher.replace('static void mqtt_state(void)', 'static void mqtt_state_full_fixture(void)', 1).replace(snapshot_choice, 'status_json_profile(false,full_json)', 1)

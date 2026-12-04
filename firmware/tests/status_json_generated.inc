@@ -132,7 +132,8 @@ static cJSON *status_json_profile(bool include_token,bool include_diagnostics) {
     if(include_diagnostics) {
         cJSON_AddStringToObject(o,"evcc_statuscar",evcc_shell.raw);
     }
-    bool vehicle_status_enabled=evcc_control.configured||settings.shell_limits_auto||settings.shell_http_control_enabled;
+    bool vehicle_status_enabled=evcc_control.configured||settings.shell_limits_auto||
+        settings.shell_http_control_enabled||(settings.plug_autostart_enabled&&settings.shell_setup_host[0]);
     bool vehicle_status_known=vehicle_status_enabled&&shell_vehicle_fresh(&evcc_shell,evcc_shell_at,now);
     cJSON_AddBoolToObject(o,"vehicle_status_enabled",vehicle_status_enabled);
     cJSON_AddBoolToObject(o,"vehicle_status_known",vehicle_status_known);
@@ -178,6 +179,7 @@ static cJSON *status_json_profile(bool include_token,bool include_diagnostics) {
     nullable(ages,"battery",battery_soc_at?(now-battery_soc_at)/1000:0,battery_soc_at>0);
     nullable(ages,"pv",pv_generation_at?(now-pv_generation_at)/1000:0,pv_generation_at>0);
     cJSON_AddStringToObject(o,"mode",mode_name(settings.mode));
+    if(include_token)cJSON_AddStringToObject(o,"preferred_mode",mode_name(settings.plug_autostart_mode));
     cJSON_AddBoolToObject(o,"charge_plan_enabled",settings.charge_plan_enabled);
     cJSON_AddBoolToObject(o,"energy_counter_enabled",energy.primary_metered);
     cJSON_AddBoolToObject(o,"energy_counter_ready",charge_counter.ready);
@@ -411,7 +413,8 @@ static cJSON *status_json_profile(bool include_token,bool include_diagnostics) {
 
     cJSON_AddBoolToObject(o,"stop_requested",target_locked(now)<=0);
 
-    cJSON_AddBoolToObject(o,"stop_current_below_1a",target_locked(now)<=0 && actual_ok && actual_a[0]<1 && actual_a[1]<1 && actual_a[2]<1);
+    bool measured_idle=actual_ok&&actual_a[0]<1&&actual_a[1]<1&&actual_a[2]<1;
+    cJSON_AddBoolToObject(o,"stop_current_below_1a",target_locked(now)<=0 && measured_idle);
 
     /* Three transmitted values let the private measurement client use the
        smaller dashboard snapshot instead of allocating full diagnostics. */
@@ -434,8 +437,24 @@ static cJSON *status_json_profile(bool include_token,bool include_diagnostics) {
     cJSON_AddBoolToObject(o,"power_is_extrapolated",extrapolated);
 
     cJSON_AddBoolToObject(o,"house_meter_ok",house_power_capable()?fresh(now,house_power_at,house_meter_ttl()):fresh(now,house_current_at,house_meter_ttl()));
-    cJSON_AddBoolToObject(o,"house_power_ok",fresh(now,house_power_at,house_meter_ttl()));
+    bool house_power_ok=fresh(now,house_power_at,house_meter_ttl());
+    cJSON_AddBoolToObject(o,"house_power_ok",house_power_ok);
     bool house_phases_ok=house_currents_ready_locked(now);
+    unsigned preview_phases=0;
+    float preview_kw=NAN;
+    /* A stop request can precede physical rundown. The house reading still
+       includes EV consumption while the meter or Shell reports charging. */
+    bool residual_load=actual_ok?!measured_idle:
+        settings.shell_http_control_enabled&&shell_vehicle_fresh(&evcc_shell,evcc_shell_at,now)&&evcc_shell.http_control.car_charging;
+    if(house_power_ok&&!settings.enabled&&!residual_load&&!evcc_control.configured&&!phase_test_active&&!charge_guard.latched&&
+       phase_state!=PHASE_FAULT&&!boot_validation_failed&&!runtime_watchdog_failed) {
+        float generation=settings.pv_display_enabled&&fresh(now,pv_generation_at,EMS_INPUT_TTL)?pv_generation_w:NAN;
+        preview_kw=pv_idle_preview_kw(&settings,house_power_w,battery_power,battery_soc,
+            fresh(now,battery_soc_at,EMS_INPUT_TTL),generation,evu_contact.stable,
+            house_phases_ok?house_a:NULL,vehicle_phase_surplus_locked(INFINITY),&preview_phases);
+    }
+    nullable(o,"pv_preview_kw",preview_kw,isfinite(preview_kw));
+    nullable(o,"pv_preview_phases",preview_phases,preview_phases!=0);
     cJSON_AddBoolToObject(o,"house_current_ok",house_phases_ok);
     cJSON_AddBoolToObject(o,"grid_guard_enabled",settings.grid_guard_enabled);
     cJSON_AddBoolToObject(o,"grid_guard_ok",!settings.grid_guard_enabled || house_phases_ok);

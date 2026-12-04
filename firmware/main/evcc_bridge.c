@@ -51,15 +51,20 @@ bool evcc_shell_parse(const char *body, evcc_shell_t *out) {
     vehicle_session_parse(transaction,&out->session);
     const cJSON *status=cJSON_IsObject(transaction)?cJSON_GetObjectItemCaseSensitive(transaction,"statusCar"):NULL;
     const cJSON *session=cJSON_IsObject(transaction)?cJSON_GetObjectItemCaseSensitive(transaction,"status"):NULL;
-    const char *raw=cJSON_IsString(status)&&status->valuestring[0]?status->valuestring:
-        cJSON_IsString(connector_status)?connector_status->valuestring:"";
+    const char *connector=cJSON_IsString(connector_status)?connector_status->valuestring:"";
+    char connector_state=shell_state(connector);
+    const char *raw=connector_state!='F' && cJSON_IsString(status) && status->valuestring[0]
+        ?status->valuestring:connector;
     snprintf(out->raw,sizeof(out->raw),"%s",raw);
 
-    /* statusCar is the strongest signal. The connector state is a fallback for
-       the moments before and after a transaction. An absent transaction is a
-       useful display signal, but evcc_shell_fresh deliberately does not accept
-       state A, so it can never enable charging from that inference. */
-    if (cJSON_IsString(status) && status->valuestring[0]) {
+    /* A connector fault takes precedence over an old transaction. Otherwise
+       the car state describes the session and the connector covers the gap
+       between sessions. State A alone does not establish a fresh plug edge. */
+    if (connector_state=='F') {
+        out->state='F';
+        out->evcc_usable=true;
+        out->http_control.car_charging=false;
+    } else if (cJSON_IsString(status) && status->valuestring[0]) {
         out->state=shell_state(status->valuestring);
         out->evcc_usable=!strcmp(status->valuestring,"Charging") ||
             !strcmp(status->valuestring,"SuspendedEV") ||
@@ -70,8 +75,16 @@ bool evcc_shell_parse(const char *body, evcc_shell_t *out) {
             else if(cJSON_IsString(session)&&!strcmp(session->valuestring,"FINISHED"))out->state='D';
         }
     }
-    if(out->state=='?' && cJSON_IsString(connector_status))out->state=shell_state(connector_status->valuestring);
+    if(out->state=='?')out->state=connector_state;
     if(!cJSON_IsObject(transaction) && out->state=='?')out->state='A';
+
+    if(out->state=='A' && (!transaction || cJSON_IsNull(transaction)) && cJSON_IsString(connector_status)){
+        const cJSON *rate=cJSON_GetObjectItemCaseSensitive(found,"chargingRate");
+        bool idle_rate=(out->http_control.current_valid && out->http_control.current_a==0) ||
+            (cJSON_IsString(rate) && !strcmp(rate->valuestring,"0kw"));
+        out->unplugged=!strcmp(connector_status->valuestring,"Available") ||
+            (!strcmp(connector_status->valuestring,"ON") && idle_rate);
+    }
 
     if(out->state!='?')strcpy(out->reason,"ok");
     else if(!cJSON_IsObject(transaction))strcpy(out->reason,"transaction_missing");
@@ -89,6 +102,12 @@ bool shell_vehicle_fresh(const evcc_shell_t *sample,int64_t at,int64_t now) {
     return sample && at>0 && now>=at && now-at<EVCC_SHELL_TTL_MS &&
         (sample->state=='A' || sample->state=='B' || sample->state=='C' ||
          sample->state=='D' || sample->state=='F');
+}
+bool shell_plug_edge(int64_t *unplugged_at,const evcc_shell_t *sample,int64_t now) {
+    int64_t previous=*unplugged_at;
+    *unplugged_at=sample && sample->unplugged && now>0?now:0;
+    return sample && (sample->state=='B' || sample->state=='C') &&
+        previous>0 && now>previous && now-previous<EVCC_SHELL_TTL_MS;
 }
 void evcc_configure(evcc_control_t *control,bool configured) {
     *control=(evcc_control_t){.configured=configured};

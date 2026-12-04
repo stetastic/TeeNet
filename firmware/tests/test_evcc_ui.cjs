@@ -1,8 +1,8 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
-const elements=new Map(),calls=[],events=new Map();
+const elements=new Map(),calls=[],events=new Map(),windowEvents=new Map();
 function node(id){if(!elements.has(id))elements.set(id,{id,hidden:false,disabled:false,dataset:{},value:'',textContent:'',classList:{toggle(){}},setAttribute(){},closest(){return node('panel')},addEventListener(type,fn,capture){events.set(`${id}:${type}`,{fn,capture})}});return elements.get(id)}
 let pending;
-const context={online:true,busy:false,token:'test-token',state:{evcc_test_enabled:true,enabled:false,evcc_status_known:true},location:{hash:'#overview',host:'esp.local'},document:{getElementById:node,querySelector:node,querySelectorAll:()=>[]},window:{addEventListener(){}},api:async(path,body)=>{calls.push({path,body});return{}},pollStatus:async()=>{},toast(){},action:fn=>{pending=fn()},Blob,URL,setTimeout};
+const context={online:true,busy:false,token:'test-token',state:{evcc_test_enabled:true,enabled:false,evcc_status_known:true},location:{hash:'#overview',host:'esp.local'},document:{getElementById:node,querySelector:node,querySelectorAll:()=>[]},window:{addEventListener(name,fn){windowEvents.set(name,fn)}},api:async(path,body)=>{calls.push({path,body});return{}},pollStatus:async()=>{},toast(){},action:fn=>{pending=fn()},Blob,URL,setTimeout};
 vm.createContext(context);
 vm.runInContext(fs.readFileSync('main/evcc-test.js','utf8'),context);
 context.window.teenetEvccTest.updateWrites(context.state);
@@ -48,5 +48,21 @@ const submit=events.get('control-form:submit');assert.equal(submit.capture,true)
  assert(other.includes('mincurrent: 9'));
  assert(other.includes('maxcurrent: 13'));
  assert(!other.includes('phases1p3p:'));
+ const reads=()=>calls.filter(call=>call.path==='/api/evcc/config' && !call.body).length;
+ const changePage=async hash=>{
+  context.location.hash=hash;node('settings').hidden=hash!=='#settings';
+  await windowEvents.get('hashchange')();
+ };
+ const panel=node('evcc-settings');
+ panel.open=false;
+ await changePage('#settings');assert.equal(reads(),0,'closed settings must not fetch evcc config');
+ panel.hidden=true;panel.open=true;
+ context.window.teenetEvccTest.updateWrites(context.state);
+ assert.equal(reads(),0,'disabled feature must not fetch evcc config');
+ panel.hidden=false;
+ await events.get('evcc-settings:toggle').fn();
+ assert.equal(reads(),1,'opening evcc settings loads its current configuration');
+ await changePage('#overview');assert.equal(reads(),1);
+ await changePage('#settings');assert.equal(reads(),2,'re-entering the open panel refreshes it');
  console.log('PASS: evcc ownership, local stop, MQTT clarification and user-specific generated configuration');
 })().catch(error=>{console.error(error);process.exitCode=1});

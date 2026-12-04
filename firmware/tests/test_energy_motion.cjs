@@ -26,8 +26,21 @@ const preview=path.resolve(__dirname,'../preview');
     p.on('pageerror',e=>errors.push(e.message));
     async function ready(){await p.waitForFunction(()=>window.TeeNetEnergy&&typeof initialized!=='undefined'&&initialized&&online);}
     async function status(online=true,heatpump_w=1000){
-      await p.evaluate(([connected,w])=>TeeNetEnergy.update({...state,basic_mode:false,zero_feed_enabled:true,
-        pv_display_enabled:true,pv_generation_w:2300,heatpump_enabled:true,heatpump_ok:true,heatpump_w:w},connected),[online,heatpump_w]);
+      await p.evaluate(([connected,w])=>{
+        // Keep the measurements deterministic across regular demo polls,
+        // including the immediate refresh when the tab becomes visible.
+        if(!window.motionSample){
+          const render=TeeNetEnergy.update;
+          TeeNetEnergy.update=function(sample){
+            const fixture=window.motionSample;
+            render.call(this,{...sample,basic_mode:false,zero_feed_enabled:true,
+              pv_display_enabled:true,pv_generation_w:2300,heatpump_enabled:true,
+              heatpump_ok:true,heatpump_w:fixture.w},fixture.connected);
+          };
+        }
+        window.motionSample={connected,w};
+        TeeNetEnergy.update(state);
+      },[online,heatpump_w]);
     }
     async function style(){
       return p.evaluate(()=>{
@@ -40,10 +53,16 @@ const preview=path.resolve(__dirname,'../preview');
     }
     async function moving(){
       await status();
-      const a=await style();await p.waitForTimeout(230);const b=await style();
+      const a=await style();
       assert.equal(a.name,'en-travel');assert.equal(a.state,'running');assert.notEqual(a.display,'none');
-      assert.notEqual(a.offset,b.offset);assert.equal(a.fan,'en-heatpump-fan');assert.equal(a.fanState,'running');
-      assert.notEqual(a.fanTransform,b.fanTransform);
+      assert.equal(a.fan,'en-heatpump-fan');assert.equal(a.fanState,'running');
+      await p.waitForFunction(before=>{
+        const root=document.querySelector('#teenet-house-mood');
+        const flow=getComputedStyle(root.querySelector('[data-route="solar"] .en-motion'));
+        const fan=getComputedStyle(root.querySelector('.en-heatpump-fan'));
+        return flow.display!=='none'&&flow.animationName==='en-travel'&&flow.strokeDashoffset!==before.offset&&
+          fan.animationName==='en-heatpump-fan'&&fan.transform!==before.fanTransform;
+      },a,{timeout:5000});
     }
     await p.goto(origin+'/#overview');await ready();await status();
     assert.equal((await style()).display,'none');assert.equal((await style()).fan,'none');

@@ -35,3 +35,37 @@ state.min_charge_a=8.7;state.three_power_per_amp_kw=.708;
 assert(read().includes(6.2));assert(!read().includes(6));assert(!read().includes(5.5));slider.value=String(read().indexOf(6.2));
 assert(context.api.selectedCurrent()>=8.7,'displayed step must respect the configured current floor');
 console.log('PASS: nominal 6-kW step with measured voltages retains safe current floor');
+
+const target=context.activeTargetPower;
+const live={target_current_a:10,power_per_amp_kw:.707,current_a:16,estimate_w:8500};
+assert.equal(target(live,true),10*.707);
+assert.equal(target({target_current_a:10,charge_phases:1,single_power_per_amp_kw:.238},true),10*.238);
+assert.equal(target({...live,target_current_a:0},true),0);
+assert.equal(target({...live,target_current_a:null},true),null);
+assert.equal(target({target_current_a:10},true),null);
+assert.equal(target(live,false),null);
+
+const controls=new Map();
+function control(id){
+  if(!controls.has(id))controls.set(id,{id,classList:{toggle(){}},setAttribute(){}});
+  return controls.get(id);
+}
+context.$=control;
+context.online=true;
+control('mode').value='pv';
+const stopped={enabled:false,charge_phases:3,phase_switch_enabled:true,max_charge_a:16,pv_preview_kw:3.1,pv_preview_phases:1};
+context.renderPowerControl(stopped,0);
+assert.equal(control('power-control-label').textContent,'Automatischer Sollwert');
+assert.equal(control('pv-current').value,'3.1');
+assert(!controls.has('phase-choice'));
+assert.equal(control('power-max').textContent,'11 kW');
+context.renderPowerControl({...stopped,enabled:true,power_per_amp_kw:.70},11.2);
+assert.equal(control('power-control-label').textContent,'Automatischer Sollwert');
+assert.equal(control('pv-current').max,'11');
+assert.equal(control('pv-current').value,'11');
+assert.equal(control('desired-power').textContent,'11.2 kW');
+context.renderPowerControl({...stopped,pv_preview_kw:null},0);
+assert.equal(control('desired-power').textContent,'—');
+context.online=false;
+context.renderPowerControl(stopped,0);
+assert.equal(control('desired-power').textContent,'—');

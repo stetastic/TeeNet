@@ -2,7 +2,7 @@
 /* Optional UI features share the normal command validation and never poll hardware. */
 (() => {
   const planNames={off:'Kein Ladeplan aktiv.',pv:'PV hat Vorrang',grid:'Netz ergänzt das Ladeziel',complete:'Ladeziel erreicht',expired:'Endzeit erreicht · Ladeziel nicht vollständig erreicht',paused:'Pausiert · zum Fortsetzen bestätigen',clock:'Warte auf Internetzeit'};
-  const eventNames={firmware_verified:'Firmware-Selbsttest bestanden',firmware_check_failed:'Firmware-Selbsttest fehlgeschlagen',gpio_saved:'GPIO-Belegung gespeichert',boot:'Controller gestartet',boot_watchdog:'Neustart nach Zeitüberschreitung',boot_brownout:'Neustart nach Spannungseinbruch',plan_started:'Ladeplan gestartet',plan_cancelled:'Ladeplan beendet',plan_grid:'Ladeplan ergänzt mit Netzstrom',plan_complete:'Ladeziel erreicht',plan_expired:'Endzeit des Ladeplans erreicht',control_changed:'Ladevorgabe geändert',user_stop:'Stopp angefordert',settings_saved:'Einstellungen gespeichert',settings_restored:'Einstellungen wiederhergestellt'};
+  const eventNames={firmware_verified:'Firmware-Selbsttest bestanden',firmware_check_failed:'Firmware-Selbsttest fehlgeschlagen',gpio_saved:'GPIO-Belegung gespeichert',boot:'Controller gestartet',boot_watchdog:'Neustart nach Zeitüberschreitung',boot_brownout:'Neustart nach Spannungseinbruch',plan_started:'Ladeplan gestartet',plan_cancelled:'Ladeplan beendet',plan_grid:'Ladeplan ergänzt mit Netzstrom',plan_complete:'Ladeziel erreicht',plan_expired:'Endzeit des Ladeplans erreicht',control_changed:'Ladevorgabe geändert',plug_autostart:'Autostart beim Einstecken',user_stop:'Stopp angefordert',settings_saved:'Einstellungen gespeichert',settings_restored:'Einstellungen wiederhergestellt'};
   reasons.plan_clock='Ladeplan wartet auf eine gültige Internetzeit.';
   let eventsBusy=false,eventRows=[],persistedRows=[],planWasActive=false,huaweiSearching=false,huaweiChecking=false,huaweiDevices=[];
   async function huaweiScanStatus(){
@@ -63,7 +63,7 @@
     else if(state?.external_mode_input_enabled)$('plan-status').textContent='Ladeplan und Betriebsart-Kontakt sind nicht gleichzeitig nutzbar.';
     const f=$('config-form').elements;
     const auto=f.shell_limits_auto.checked,ready=auto&&state?.shell_limits_auto&&state?.shell_limits_ok;
-    $('shell-manual-limits').hidden=!!ready;$('shell-address').hidden=!auto;
+    $('shell-manual-limits').hidden=!!ready;
     $('shell-limit-summary').textContent=ready?`Aus Shell: ${format(state.max_charge_a,0)} A Laden · ${format(state.grid_limit_a,0)} A Netz`:
       auto?'Noch keine aktuellen Shell-Grenzen. Gespeicherte manuelle Werte gelten.':'Ohne LAN: 16 A Laden und 32 A Netz als Vorgabe. Werte mit der Shell-Einstellung abgleichen.';
     $('shell-search').disabled=shellSearching||busy||!online;
@@ -347,7 +347,8 @@
   const planProfile=view.enabled?view.profiles[view.recognized_slot-1]:null,profiled=!!planProfile?.name;
   const direct=state?.charge_plan?.kind==='soc'?state.charge_plan:null;
   const globalSoc=online&&validSoc(state?.car_soc_pct)?state.car_soc_pct:null;
-  const manualPower=value('mode')==='manual'&&Number.isFinite(state?.manual_power_kw)?state.manual_power_kw:Infinity;
+  const pvMaximum=view.plan.maximum_kw||11;
+  const manualMaximum=Number.isFinite(state?.manual_power_kw)?Math.min(pvMaximum,state.manual_power_kw):pvMaximum;
   if(!profiled&&direct?.capacity_kwh&&value('plan-capacity').trim()==='')el('plan-capacity').value=direct.capacity_kwh;
   const p=profiled?{...planProfile,soc:ready?planProfile.soc:null}:{name:'Fahrzeug',capacity_kwh:num('plan-capacity'),efficiency:.9,maximum_kw:state?.max_charge_a*(state?.power_per_amp_kw||.69),soc:globalSoc??(direct?.active?direct.estimated_soc:null),soc_estimated:globalSoc===null,picture:0};
   if(!chosen&&!state?.charge_plan?.active&&validSoc(p.soc))el('plan-kind').value='vehicle';
@@ -361,8 +362,16 @@
   if(live||estimatedActive||(p.soc_estimated&&validSoc(p.soc)&&value('vehicle-current-soc').trim()===''))el('vehicle-current-soc').value=Math.round(p.soc);
   currentSocSlot=slot;currentSocWasLive=live;previousPlanActive=!!state?.charge_plan?.active||view.plan.active;
   el('vehicle-soc-note').textContent=profiled&&!ready?'Keine aktuellen Fahrzeugdaten.':live?'Aktueller Fahrzeugwert per MQTT.':'Manueller Startwert · Fortschritt und Zeiten werden geschätzt.';
-  const maximum=Math.min(view.plan.maximum_kw||11,manualPower),e=estimate(p,num('vehicle-current-soc'),num('vehicle-target-soc'),maximum),deadline=Math.floor(new Date(value('plan-deadline')).getTime()/1000),now=Date.now()/1000;
-  el('vehicle-estimate').textContent=!mode?'':!e?'':`${e.kwh.toLocaleString('de-DE',{maximumFractionDigits:1})} kWh nachladen · Ziel frühestens ${time(now+e.seconds)}${value('mode')==='pv'&&Number.isFinite(deadline)?' · Netz spätestens '+time(deadline-e.seconds-e.margin):''}.${deadline<now+e.seconds?' Endzeit mit verfügbarer Leistung nicht erreichbar.':''}`;
+  const deadline=Math.floor(new Date(value('plan-deadline')).getTime()/1000),now=Date.now()/1000;
+  const socNow=num('vehicle-current-soc'),targetSoc=num('vehicle-target-soc'),chargeMode=value('mode');
+  for(const [name,limit] of [['manual',manualMaximum],['pv',pvMaximum]]){
+   const line=el('vehicle-estimate-'+name);
+   const e=mode?estimate(p,socNow,targetSoc,limit):null;
+   const gridTime=e&&name==='pv'&&Number.isFinite(deadline)?' · Netz spätestens '+time(deadline-e.seconds-e.margin):'';
+   line.textContent=e?`${e.kwh.toLocaleString('de-DE',{maximumFractionDigits:1})} kWh nachladen · Ziel frühestens ${time(now+e.seconds)}${gridTime}.${deadline<now+e.seconds?' Endzeit mit verfügbarer Leistung nicht erreichbar.':''}`:'';
+   line.setAttribute('aria-hidden',String(name!==chargeMode));
+  }
+  const maximum=chargeMode==='manual'?manualMaximum:pvMaximum;
   const plan=direct?.active?{...direct,maximum_kw:maximum,measured_soc:globalSoc!==null,deadline_feasible:true}:view.plan;
   if(plan.active){
    const names={wallbox_unavailable:'Pausiert: keine aktuellen Wallbox-Daten.',vehicle_card_missing:'Pausiert: Ladekarte nicht mehr bestätigt.',vehicle_not_ready:'Pausiert: Wallbox nicht ladebereit.',vehicle_changed:'Plan beendet: andere Karte oder neue Transaktion.',vehicle_disconnected:'Plan beendet: Fahrzeug getrennt.',profiles_disabled:'Plan beendet: Profile deaktiviert.'};

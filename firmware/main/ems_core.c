@@ -43,6 +43,8 @@ void settings_defaults(settings_t *s) {
     s->basic_mode=true;
     s->grid_backup_enabled=true;
     s->shell_native_fallback=true;
+    s->plug_autostart_enabled=true;
+    s->plug_autostart_mode=MODE_MANUAL;
     s->mqtt_enabled=true;
     s->relay1_pin=EMS_DEFAULT_RELAY_PIN; s->relay2_pin=14;
     s->phase_feedback_pin=-1;
@@ -364,6 +366,8 @@ bool settings_valid(const settings_t *s) {
     if(!strcmp(s->house_meter_type,"em24_tcp") && !s->house_meter_host[0])return false;
     bool directional_house=network_house || !strcmp(s->house_meter_type,"huawei") || !strcmp(s->house_meter_type,"sungrow") || sdm_profile(s->house_meter_type)!=NULL;
     if(!memchr(s->shell_setup_host,0,sizeof(s->shell_setup_host)))return false;
+    if(s->plug_autostart_mode!=MODE_MANUAL&&s->plug_autostart_mode!=MODE_PV)return false;
+    if(s->plug_autostart_enabled&&s->plug_autostart_mode==MODE_PV&&(s->basic_mode||!s->zero_feed_enabled))return false;
     if(s->shell_http_control_enabled&&(!s->shell_setup_host[0]||s->max_charge_a>16))return false;
     for(const unsigned char *p=(const unsigned char *)s->shell_setup_host;*p;p++)if(!isalnum(*p)&&*p!='.'&&*p!='-')return false;
     if(s->meter_format>3 || s->house_meter_format>3 || (s->zero_feed_enabled && (!directional_house || (network_house && !s->house_meter_host[0] && !house_url)))) return false;
@@ -438,6 +442,7 @@ bool settings_decode(const void *blob,size_t length,settings_t *out) {
         case 37: prefix=offsetof(settings_t,shell_http_control_enabled); break;
         case 38: prefix=offsetof(settings_t,grid_backup_enabled); break;
         case 39: prefix=offsetof(settings_t,shell_native_fallback); break;
+        case 40: prefix=offsetof(settings_t,plug_autostart_enabled); break;
         case EMS_SETTINGS_VERSION: prefix=sizeof(settings_t); break;
         default: return false;
     }
@@ -450,8 +455,7 @@ bool settings_decode(const void *blob,size_t length,settings_t *out) {
     if(version<11)next.pv_display_enabled=true;
     if(version<39)next.grid_backup_enabled=false;
     if(version<40)next.shell_native_fallback=false;
-    /* Keep the selected mode and setpoints visible after a restart, but never
-       resume charging automatically. The user must enable it explicitly. */
+    /* Boot stopped. Plug autostart needs a new, observed connection. */
     next.version=EMS_SETTINGS_VERSION; next.enabled=false;
     if(version<35&&next.phase_actuator_type==2){next.phase_feedback_source=2;next.phase_no_feedback_acknowledged=true;}
     if(version<33){
@@ -549,6 +553,7 @@ bool settings_decode(const void *blob,size_t length,settings_t *out) {
     next.wallbox_rts_pin=next.xemex_rts_pin=next.house_rts_pin=-1;
     settings_fixed_pins(&next);
     settings_basic_mode(&next);
+    if(next.plug_autostart_mode==MODE_PV && (next.basic_mode || !next.zero_feed_enabled))next.plug_autostart_mode=MODE_MANUAL;
     if(!settings_valid(&next)) return false;
     *out=next; return true;
 }
@@ -612,6 +617,7 @@ bool settings_apply_live(settings_t *runtime,const settings_t *before,const sett
     LIVE(grid_guard_enabled); LIVE(evu_limit_a);
     LIVE(grid_backup_enabled);
     LIVE(shell_native_fallback);
+    LIVE(plug_autostart_enabled); LIVE(plug_autostart_mode);
     LIVE(shell_limits_auto); TEXT_LIVE(shell_setup_host);
     LIVE(huawei_enabled); LIVE(huawei_battery); LIVE(huawei_pv); LIVE(huawei_unit_id); TEXT_LIVE(huawei_host);
     LIVE(opendtu_current_positive_discharge);
@@ -737,21 +743,11 @@ float solar_current(const settings_t *s,const float actual[3],float grid_w) {
     if(phase_voltage_override_active){float watts=0;if(peak>=1)for(unsigned p=0;p<s->charge_phases;p++)watts+=actual[p]*phase_voltage_values[p];current=(watts-grid_w+s->zero_reserve_w)/ems_phase_voltage_sum(s,s->charge_phases);}
     return fmaxf(0,fminf(s->max_charge_a,current));
 }
-/* Reconstruct the PV budget after household consumption from independent
-   meters. Battery discharge is never counted as new solar generation. Only
-   the EV load is controlled; this is not an inverter charge-power command. */
-float pv_allocation_grid(const settings_t *s,const float actual[3],float grid_w,
-                        float charge_w,float discharge_w,float soc,bool battery_fresh) {
-    if(!s->pv_allocation_enabled || !s->battery_protect || !s->zero_feed_enabled ||
-       !battery_fresh || !range(charge_w,0,30000) || !range(discharge_w,0,12000) ||
-       !range(soc,0,100) || !isfinite(grid_w)) return grid_w;
-    float ev=estimated_charge_power(s,actual);
-    if(!isfinite(ev)) return grid_w;
-    float existing=ev-grid_w-discharge_w+s->zero_reserve_w;
-    float budget=fmaxf(0,existing+charge_w), car=budget;
+static float pv_car_share_w(const settings_t *s,float budget,float soc,unsigned phases) {
+    float car=budget;
     if(s->pv_priority==0) car=fmaxf(0,budget-(soc>=99?0:s->pv_house_priority_w));
     else if(s->pv_priority==1) {
-        float limit=s->pv_car_priority_w,minimum=s->min_charge_a*ems_phase_voltage_sum(s,s->charge_phases);
+        float limit=s->pv_car_priority_w,minimum=s->min_charge_a*ems_phase_voltage_sum(s,phases);
         /* 8.7 A rounds the tested 6 kW minimum to 6003 W. Do not make a
            displayed 6 kW ceiling unreachable because of these three watts. */
         if(limit>=minimum-5 && limit<minimum)limit=minimum;
@@ -759,20 +755,98 @@ float pv_allocation_grid(const settings_t *s,const float actual[3],float grid_w,
     }
     else if(s->pv_priority==2 && soc<99)
         car=budget*s->pv_car_priority_w/(s->pv_house_priority_w+s->pv_car_priority_w);
+    return car;
+}
+/* Reconstruct the PV budget after household consumption from independent
+   meters. Battery discharge is never counted as new solar generation. Only
+   the EV load is controlled; this is not an inverter charge-power command. */
+float pv_allocation_grid(const settings_t *s,const float actual[3],float grid_w,
+                               float charge_w,float discharge_w,float soc,bool battery_fresh) {
+    if(!s->pv_allocation_enabled || !s->battery_protect || !s->zero_feed_enabled ||
+       !battery_fresh || !range(charge_w,0,30000) || !range(discharge_w,0,12000) ||
+       !range(soc,0,100) || !isfinite(grid_w)) return grid_w;
+    float ev=estimated_charge_power(s,actual);
+    if(!isfinite(ev)) return grid_w;
+    float existing=ev-grid_w-discharge_w+s->zero_reserve_w;
     /* Feed the allocation into the established ramp/battery allowance logic.
        Do not clamp to the present phase limit here: phase selection needs the
        complete budget to decide whether three phases are appropriate. */
-    return grid_w+existing-car;
+    return grid_w+existing-pv_car_share_w(s,fmaxf(0,existing+charge_w),soc,s->charge_phases);
 }
 
-float pv_start_threshold(const settings_t *s) {
+static float pv_start_threshold_phases(const settings_t *s,unsigned phases) {
     float threshold=fminf(s->max_charge_a,s->min_charge_a+ems_param(EP_PV_START_MARGIN));
     if(s->pv_allocation_enabled && s->battery_protect && s->zero_feed_enabled && s->pv_priority==1) {
-        float limit=s->pv_car_priority_w/(ems_phase_voltage_sum(s,s->charge_phases));
+        float limit=s->pv_car_priority_w/ems_phase_voltage_sum(s,phases);
         if(isfinite(limit) && limit>=s->min_charge_a-0.01f)
             threshold=fminf(threshold,fmaxf(s->min_charge_a,limit));
     }
     return threshold;
+}
+
+float pv_start_threshold(const settings_t *s) {
+    return pv_start_threshold_phases(s,s->charge_phases);
+}
+
+unsigned pv_desired_phases(const settings_t *s,float surplus) {
+    float three_min=s->min_charge_a*ems_phase_voltage_sum(s,3);
+    float down=three_min*s->power_factor-300;
+    float up=fmaxf(6300,down+800);
+    /* A 6 kW car-priority ceiling must allow the return to three phases. */
+    if(s->pv_allocation_enabled && s->pv_priority==1 && s->pv_car_priority_w>=three_min-5)
+        up=fminf(up,fmaxf(three_min,s->pv_car_priority_w));
+    if(isfinite(surplus)) {
+        if(s->charge_phases==3 && surplus<down && surplus>=s->min_charge_a*ems_phase_voltage_sum(s,1))return 1;
+        if(s->charge_phases==1 && surplus+5>=up)return 3;
+    }
+    return s->charge_phases;
+}
+
+float pv_phase_budget_w(const settings_t *s,float measured,float allocated_grid,battery_power_t power,
+                        float soc,bool soc_fresh,bool assist,bool cloud) {
+    float reserve=s->battery_protect?(power.fresh?power.discharge_w:EMS_BATTERY_DISCHARGE_MAX_W):0;
+    float allowance=0;
+    if(s->battery_protect && power.fresh && soc_fresh && soc>s->battery_reserve_soc) {
+        if(assist)allowance=s->battery_assist_limit_w;
+        else if(cloud)allowance=fminf(power.discharge_w,s->battery_cloud_limit_w);
+    }
+    return measured-allocated_grid+s->zero_reserve_w-reserve+allowance;
+}
+
+/* Solar-only idle preview. A fresh generation reading can cap export or
+   battery charging supplied by another source. Neither battery assistance
+   nor an allowed grid import is solar energy. */
+float pv_idle_preview_kw(const settings_t *s,float grid_w,battery_power_t power,float soc,bool soc_fresh,
+                         float generation_w,bool evu,const float house_a[3],float vehicle_limit_w,unsigned *preview_phases) {
+    *preview_phases=0;
+    if(s->enabled||s->basic_mode||!s->zero_feed_enabled||!isfinite(grid_w))return NAN;
+    if(generation_w==0)return 0;
+    if(s->battery_protect&&!power.fresh)return NAN;
+    bool allocate=s->battery_protect&&s->pv_allocation_enabled;
+    if(allocate&&!soc_fresh)return NAN;
+    float solar=-grid_w-(power.fresh?power.discharge_w:0);
+    if(allocate)solar+=power.charge_w;
+    if(isfinite(generation_w))solar=fminf(solar,generation_w);
+    solar=fmaxf(0,solar+fminf(0,s->zero_reserve_w));
+    unsigned phases=s->phase_switch_enabled?s->charge_phases:s->fixed_charge_phases;
+    float budget=allocate?pv_car_share_w(s,solar,soc,phases):solar;
+    if(s->phase_switch_enabled) {
+        phases=pv_desired_phases(s,fminf(budget,vehicle_limit_w));
+        if(allocate)budget=pv_car_share_w(s,solar,soc,phases);
+    }
+    float voltage=ems_phase_voltage_sum(s,phases);
+    if(!isfinite(voltage)||voltage<=0||!isfinite(budget))return NAN;
+    float amps=fminf(s->max_charge_a,budget/voltage);
+    if(amps+0.0001f<pv_start_threshold_phases(s,phases))return 0;
+    amps=fminf(amps,vehicle_limit_w/voltage);
+    if(s->evu_input_enabled&&evu)amps=fminf(amps,s->evu_limit_a);
+    if(s->grid_guard_enabled) {
+        if(house_a)for(unsigned p=0;p<phases;p++)amps=fminf(amps,s->grid_limit_a-house_a[p]);
+        else amps=fminf(amps,EMS_GRID_FALLBACK_W/(voltage*s->power_factor));
+    }
+    if(amps<s->min_charge_a)return 0;
+    *preview_phases=phases;
+    return amps*voltage*s->power_factor/1000;
 }
 
 float battery_solar_current(const settings_t *s,const float actual[3],float grid_w,float soc,bool battery_fresh,float discharge_w,bool discharge_fresh) {

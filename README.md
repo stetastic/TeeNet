@@ -1,8 +1,8 @@
-# TeeNet 1.29
+# TeeNet 1.30
 
 Lokale Ladesteuerung für die Shell Recharge Advanced 3.0: manuelles Laden, PV-Überschuss, Hausakku, Fahrzeugprofile und Ladepläne. Bedienung im Browser; ioBroker, Home Assistant und MQTT sind optional.
 
-[Demo](https://stetastic.github.io/TeeNet/) · [Anleitung](https://stetastic.github.io/TeeNet/help.html) · [Downloads & USB-Installation](https://stetastic.github.io/TeeNet/downloads.html) · [Version 1.29](https://github.com/stetastic/TeeNet/releases/tag/v1.29)
+[Demo](https://stetastic.github.io/TeeNet/) · [Anleitung](https://stetastic.github.io/TeeNet/help.html) · [Downloads & USB-Installation](https://stetastic.github.io/TeeNet/downloads.html) · [Version 1.30](https://github.com/stetastic/TeeNet/releases/tag/v1.30)
 
 ## Hardware
 
@@ -15,11 +15,22 @@ AtomS3 Lite und N16R8 sind reguläre Hardwareprofile. Bestehende Atom-Installati
 
 Optional: Shelly 3EM als Wallbox-Zähler, Hausanschlusszähler für PV-Laden und ein über Netzwerk angesteuertes Phasenschütz. Die Anleitung beschreibt Öffner-/Schließerkontakte und die optionale Stellungsprüfung über Phasenspannungen.
 
-## Neu in 1.29
+## Neu in 1.30
 
-Eine laufende Ladung kann bei einem Router-Neustart weiterlaufen. Sobald Netzwerk und Messwerte wieder verfügbar sind, übernimmt TeeNet automatisch wieder die Regelung.
+**Schneller von 11 auf 6 kW mit Shelly Pro 3EM oder 3EM Gen3 als Wallboxzähler.** Beim dreiphasigen manuellen Laden nimmt TeeNet die Absenkung früher zurück, sobald der gemessene Ladestrom auf den Sollwert zuläuft.
 
-Unter **Einstellungen → Ladeverhalten bei Netzwerk / Datenausfall** lässt sich das Verhalten auswählen. Beim Routerausfalltest blieb die Ladung mit der 8-kW-Auswahl aktiv.
+| Rücksprung von 11 auf 6 kW | Bisher | Neu in 1.30 |
+| --- | ---: | ---: |
+| Zeit bis dauerhaft im Zielbereich (Median) | 66,4 s | 30,6 s |
+| Tiefste gemessene Ladeleistung | 5,72 kW | 5,95 kW |
+
+Gemessen am Mercedes GLB mit je drei Rücksprüngen pro Variante. Als eingeregelt zählt der erste Messwert, ab dem die Leistung mindestens 20 Sekunden und bis zum Ende der Messung zwischen 5,8 und 6,2 kW blieb. Die Zeitangaben beziehen sich auf den Sollwertwechsel. Alle sechs Rücksprünge liefen ohne Ladeunterbrechung.
+
+**Außerdem in 1.30**
+
+- Beim Einstecken kann die Ladung automatisch mit der zuletzt auf der Übersicht gewählten Betriebsart starten. Der Autostart ist standardmäßig aktiv. Ein manueller Stopp gilt bis zum nächsten Einstecken.
+- Die Übersicht zeigt beim PV-Überschussladen den automatischen Sollwert. Unter „Verbrauch“ lassen sich Soll- und Istleistung der Ladesitzung als Kurven vergleichen.
+- Eine geöffnete Wallbox-Kachel lässt sich jetzt auch über den Reiter **Übersicht** schließen.
 
 ## Installieren
 

@@ -89,14 +89,20 @@ loadpoints:
 # evcc waehlt die Phasen; TeeNet fuehrt den stromlosen Wechsel aus.
 # Die Datei enthaelt einen Zugangsschluessel: privat aufbewahren.
 `;
+  const panel=byId('evcc-settings');
+  function panelVisible(){return panel.open&&!panel.hidden&&!byId('settings').hidden;}
   async function load() {
-    if(loading||!online||!token)return;
+    if(!panelVisible()||loading||!online||!token)return;
     loading=true;
+    byId('evcc-save').disabled=byId('evcc-download').disabled=true;
     try {
       config=await api('/api/evcc/config',undefined,8000,true);loaded=true;
       if(!edited){byId('evcc-active').checked=config.enabled;byId('evcc-host').value=config.shell_host;}
       note(config.enabled?(config.phase_switch_supported?'evcc steuert Ladeleistung und Phasenauswahl.':'evcc steuert die Ladeleistung. Phasenumschaltung ist in TeeNet ausgeschaltet.'):'evcc aus · TeeNet steuert wie bisher.');
-    } catch(error){note(error.message);} finally{loading=false;}
+    } catch(error){note(error.message);} finally{
+      loading=false;
+      byId('evcc-save').disabled=byId('evcc-download').disabled=!online||!loaded;
+    }
   }
   function ownerView(s) {
     if(!s)return;
@@ -106,8 +112,7 @@ loadpoints:
     byId('evcc-owner-banner').closest('.control-panel').classList.toggle('evcc-controlled',active);
     if(active)byId('apply-control').textContent=s.phase_test_active?'Schütztest · Stoppen':s.evcc_local_stop?'evcc freigeben':'Lokal stoppen';
     document.querySelector('.mode-picker').hidden=active||!!s.basic_mode;
-    document.querySelectorAll('[data-mode]').forEach(el=>{el.disabled=active||!online;});
-    byId('current').disabled=active||!online||busy;
+    if(active)byId('current').disabled=true;
     if(active)byId('apply-control').disabled=!online||busy;
     if(active) {
       byId('plan-panel').hidden=true;
@@ -119,12 +124,12 @@ loadpoints:
       document.querySelectorAll('.battery-choice').forEach(el=>el.hidden=true);
       byId('battery-reserve-slider').disabled=true;
     }
-    byId('evcc-save').disabled=!online||loading;
+    byId('evcc-save').disabled=!online||!loaded||loading;
     byId('evcc-download').disabled=!online||!loaded||loading;
     if(active && s.evcc_local_stop)note('Lokal gesperrt. Mit „evcc freigeben“ wieder entsperren.');
     else if(active && s.evcc_lease_expired)note('evcc-Verbindung ausgefallen. Ein neuer Startbefehl von evcc ist erforderlich.');
     else if(active && !s.evcc_status_known)note('Fahrzeugstatus unbekannt. Der Adapter meldet HTTP 503; ein abgezogener Stecker wird nicht angenommen.');
-    if(!loaded&&location.hash.includes('settings'))load();
+    if(!loaded)load();
   }
   byId('evcc-active').addEventListener('change',()=>{edited=true;});
   byId('control-form').addEventListener('submit',event=>{
@@ -158,6 +163,7 @@ loadpoints:
     }catch(error){note(error.message);}finally{loading=false;ownerView(state||{});}
   });
   window.addEventListener('teenet-status',event=>ownerView(event.detail));
-  window.addEventListener('hashchange',()=>{if(location.hash.includes('evcc-settings')||location.hash.includes('settings'))load();});
+  panel.addEventListener('toggle',load);
+  window.addEventListener('hashchange',load);
   window.teenetEvccTest={yaml,updateWrites:ownerView};
 })();

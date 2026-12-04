@@ -69,9 +69,14 @@ if(typeof window!=='undefined')window.TeeNetWallboxDisplay={reading:wallboxDispl
  if(typeof module==='object'&&module.exports)module.exports={model,wallboxDisplayReading};
  if(typeof document==='undefined')return;
  const root=document.getElementById('teenet-house-mood');if(!root)return;
- const find=selector=>root.querySelector(selector),write=(selector,value)=>{const node=find(selector);if(node)node.textContent=value;};
+ const find=selector=>root.querySelector(selector),write=(selector,value)=>{const node=find(selector);if(node&&node.textContent!==value)node.textContent=value;};
  const hide=(selector,hidden)=>root.querySelectorAll(selector).forEach(el=>el.toggleAttribute('hidden',hidden));
- const number=(value,digits=1)=>finite(value)?value.toLocaleString('de-DE',{minimumFractionDigits:digits,maximumFractionDigits:digits}):'—';
+ const numberFormats=[];
+ function number(value,digits=1){
+  if(!finite(value))return '—';
+  const formatter=numberFormats[digits]??=new Intl.NumberFormat('de-DE',{minimumFractionDigits:digits,maximumFractionDigits:digits});
+  return formatter.format(value);
+ }
  const power=value=>number(value===null?null:Math.abs(value)/1000,2);
  function route(name,flow,x,consumer=false){
   const group=find('[data-route="'+name+'"]');group.dataset.flow=flow;
@@ -81,38 +86,27 @@ if(typeof window!=='undefined')window.TeeNetWallboxDisplay={reading:wallboxDispl
    group.querySelector('.en-arrow').setAttribute('transform',flow==='reverse'?'rotate(180 '+x+' 20.5)':'');
   }
  }
- const compactMode=document.getElementById('compact-charge-mode');
  const batteryOptions=document.getElementById('battery-options');
- compactMode?.addEventListener('change',()=>{
-  if(compactMode.disabled)return;
-  const button=document.querySelector('[data-mode="'+compactMode.value+'"]');
-  if(button&&!button.disabled)button.click();
-  compactMode.value=document.getElementById('mode').value;
- });
- let current=null,viewRevision=0,densityRevision=0;
+ let current=null,displayedProfile=null,viewRevision=0,densityRevision=0;
  function update(s,online){
   const profile=window.teenetVehicles?.energyStatus?.();
+  current={s,online};displayedProfile=profile;
   if(profile)s={...s,vehicle_profile_active:!!profile.active,vehicle_profiles_enabled:!!profile.profilesEnabled,vehicle_profile_soc_pct:profile.active?profile.soc:null};
-  current={s,online};
   const m=model(s,online);
   const text=id=>document.getElementById(id)?.textContent||'—';
-  const mode=document.getElementById('mode').value;
-  compactMode.value=mode;
-  compactMode.disabled=!online||!!s.evcc_test_enabled||!!s.firmware_check_pending||document.getElementById('apply-control').disabled;
-  compactMode.querySelector('[value="pv"]').disabled=!!s.basic_mode||s.zero_feed_enabled===false;
   document.querySelector('[data-charge-live]').textContent=power(m.carPower);
   document.querySelector('[data-charge-target]').textContent=document.getElementById('charge-target').textContent;
   const stateBadge=document.getElementById('compact-charge-state');
   stateBadge.textContent=text('charging');
   stateBadge.className=document.getElementById('charging').className+' standard-only';
-  document.getElementById('compact-energy-today').textContent=text('today')+' kWh';
-  document.getElementById('compact-energy-time').textContent=text('coverage');
-  document.getElementById('compact-car-soc-row').hidden=document.getElementById('car-soc-row').hidden;
+  const carSocRow=document.getElementById('compact-car-soc-row');
+  carSocRow.hidden=document.getElementById('car-soc-row').hidden;
   document.getElementById('compact-car-soc').textContent=text('car-soc')+' %';
   const powerNote=document.getElementById('compact-power-note'),sourceNote=text('power-note');
   powerNote.textContent=sourceNote;powerNote.hidden=['Gemessene Wirkleistung','Keine Ladung','—'].includes(sourceNote);
   const vehicleNote=document.getElementById('compact-vehicle-note');
   vehicleNote.textContent=document.getElementById('vehicle-state')?.textContent||'';vehicleNote.hidden=document.getElementById('vehicle-state-row')?.hidden??true;
+  document.getElementById('compact-charge-details').hidden=carSocRow.hidden&&powerNote.hidden&&vehicleNote.hidden;
   const batterySoc=document.getElementById('compact-battery-soc'),socValue=text('battery-soc');
   batterySoc.textContent=socValue+' %'+(document.getElementById('battery-soc').dataset.stale==='true'&&socValue!=='—'?' · veraltet':'');
   if(document.documentElement.dataset.dashboardView!=='graphic')return;
@@ -202,7 +196,14 @@ if(typeof window!=='undefined')window.TeeNetWallboxDisplay={reading:wallboxDispl
   catch{if(revision===viewRevision){note.textContent='Nur in diesem Browser gespeichert. Gerät derzeit nicht erreichbar oder Anmeldung erforderlich.';note.hidden=false;}}
   finally{for(const option of ['standard','graphic'])document.getElementById('view-'+option).disabled=false;}
  }
- window.addEventListener('teenet-vehicle-display',()=>{if(current)window.TeeNetEnergy.update(current.s,current.online);});
+ window.addEventListener('teenet-vehicle-display',()=>{
+  if(!current)return;
+  const profile=window.teenetVehicles?.energyStatus?.();
+  if(profile===displayedProfile)return;
+  if(profile&&displayedProfile&&Object.keys(profile).length===Object.keys(displayedProfile).length&&
+     Object.entries(profile).every(([key,value])=>Object.hasOwn(displayedProfile,key)&&displayedProfile[key]===value))return;
+  window.TeeNetEnergy.update(current.s,current.online);
+ });
  window.TeeNetEnergy={update,setView,setDensity,loadDensity(density){if(!densityRevision)setDensity(density);},loadView(view){if(!viewRevision)setView(view);},loadNotice(){ /* Retired presentation announcement; tolerate old firmware. */ }};
  for(const option of ['standard','graphic'])document.getElementById('view-'+option)?.addEventListener('click',()=>selectView(option));
  for(const option of ['standard','compact'])document.getElementById('density-'+option)?.addEventListener('click',()=>selectDensity(option));
@@ -235,6 +236,57 @@ if(typeof window!=='undefined')window.TeeNetWallboxDisplay={reading:wallboxDispl
  document.addEventListener('visibilitychange',()=>{root.dataset.paused=String(document.hidden||!current?.online);});
 })();
 
+/* Both dashboard views use the same session samples and share in-flight requests. */
+const TeeNetChargeCurve=(()=>{
+ let curve=null,failed=false,pending=false,lastFetch=-Infinity,revision=0,view=null;
+ const rendered=new WeakMap();
+ function paint(){
+  if(!view||document.hidden||view.closest('[hidden]')||rendered.get(view)===revision)return;
+  drawCurve(view);
+  rendered.set(view,revision);
+ }
+ async function refresh(){
+  pending=true;lastFetch=Date.now();
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),5000);
+  try{
+   const response=await fetch('/api/charge-curve',{cache:'no-store',signal:controller.signal});
+   if(!response.ok)throw new Error('Verlauf nicht verfügbar');
+   const data=await response.json();
+   if(!Array.isArray(data.points)||!Number.isFinite(data.duration_s)||data.duration_s<0)throw new Error('Ungültiger Verlauf');
+   curve=data;failed=false;
+  }catch{failed=true;}
+  finally{clearTimeout(timer);pending=false;revision++;paint();}
+ }
+ function show(chart,online,charging){
+  if(!chart||document.hidden||chart.closest('[hidden]'))return;
+  view=chart;paint();
+  const maxAge=failed?10000:charging||curve?.active?3000:60000;
+  if(online&&!pending&&Date.now()-lastFetch>=maxAge)refresh();
+ }
+ function drawCurve(chart){
+  const duration=Math.max(1,curve?.duration_s||0);
+  const points=(curve?.points||[]).filter(p=>Number.isFinite(p.s)&&p.s>=0&&p.s<=duration).slice(0,257);
+  const known=points.filter(p=>Number.isFinite(p.w));
+  const maximum=Math.max(2,Math.ceil(Math.max(0,...points.flatMap(p=>[p.w??0,p.target_w??0,p.high_w??0]))/2000)*2);
+  const x=t=>48+t/duration*576,y=w=>202-w/1000/maximum*176;
+  const path=key=>{let previous=false;return points.map(p=>{if(!Number.isFinite(p[key])){previous=false;return '';}const d=(previous?'L':'M')+x(p.s).toFixed(1)+','+y(p[key]).toFixed(1);previous=true;return d;}).join(' ');};
+  const elapsed=t=>{const minutes=Math.floor(t/60);return Math.floor(minutes/60)+':'+String(minutes%60).padStart(2,'0');};
+  const bands=[];
+  let segment=[];
+  for(const p of points){
+   if(Number.isFinite(p.low_w)&&Number.isFinite(p.high_w)){
+    if(!segment.length)bands.push(segment);
+    segment.push(p);
+   }else segment=[];
+  }
+  const band=bands.map(run=>'M'+run.map(p=>x(p.s).toFixed(1)+','+y(p.high_w).toFixed(1)).join(' L')+' L'+[...run].reverse().map(p=>x(p.s).toFixed(1)+','+y(p.low_w).toFixed(1)).join(' L')+' Z').join(' ');
+  const svg=chart.querySelector('svg');svg.setAttribute('aria-label','Gesamte Ladesitzung seit Ladebeginn, Dauer '+elapsed(curve?.duration_s||0)+' Stunden, Ist und Soll in kW');
+  svg.innerHTML='<g class="en-chart-grid">'+[0,.5,1].map(f=>'<path d="M48 '+(202-f*176)+'H624"/TeeNet/><text x="39" y="'+(206-f*176)+'" text-anchor="end">'+(maximum*f).toLocaleString('de-DE')+'</text>').join('')+'</g><g class="en-chart-labels"><text x="8" y="15">kW</text>'+[0,1,2,3].map(n=>'<text x="'+(48+n/3*576)+'" y="227" text-anchor="'+(n===3?'end':'start')+'">'+elapsed((curve?.duration_s||0)*n/3)+(n===3?' h':'')+'</text>').join('')+'</g><path class="en-chart-range" d="'+band+'"/TeeNet/><path class="en-chart-actual" d="'+path('w')+'"/TeeNet/><path class="en-chart-target" d="'+path('target_w')+'"/TeeNet/>'+(known.length?'<circle class="en-chart-dot" cx="'+x(known.at(-1).s).toFixed(1)+'" cy="'+y(known.at(-1).w).toFixed(1)+'" r="3"/TeeNet/>':points.some(p=>Number.isFinite(p.target_w))?'':'<text class="en-chart-empty" x="336" y="115" text-anchor="middle">'+(failed?'Verlauf derzeit nicht verfügbar':curve?'Noch kein Ladeverlauf':'Ladeverlauf wird geladen …')+'</text>');
+  chart.querySelector('[data-curve-note]').textContent=curve?.points?.length?'Seit Ladebeginn · '+(curve.interrupted?'durch Neustart beendet':curve.active?'läuft':'beendet')+(failed?' · Verbindung unterbrochen':'')+(curve.interval_s>5?' · ältere Werte zusammengefasst':'')+'.':'Neue Verläufe werden während der Ladung im Gerät erfasst.';
+ }
+ return {show};
+})();
+
 /* Expand the wallbox inside the existing energy card; controls stay read-only. */
 (()=>{
  'use strict';
@@ -249,36 +301,10 @@ if(typeof window!=='undefined')window.TeeNetWallboxDisplay={reading:wallboxDispl
  const panel=document.createElement('section');panel.id='wallbox-expanded';panel.className='en-wallbox-expanded-panel';panel.hidden=true;panel.setAttribute('aria-labelledby','wallbox-expanded-title');
  panel.innerHTML='<div class="en-expanded-header"><div><h2 id="wallbox-expanded-title">Wallbox</h2><p data-expanded-status></p></div></div><div class="en-expanded-metrics"><div><span data-expanded-power-label>Istleistung</span><strong data-expanded-power>—</strong></div><div data-expanded-estimate-current-wrap hidden><span>Strom je Phase · geschätzt</span><strong data-expanded-estimate-current>—</strong></div><div><span>Aktiver Sollwert</span><strong data-expanded-target>—</strong></div><div><span>Sollstrom</span><strong data-expanded-current>—</strong></div><div><span>Vorgewählte Leistung</span><strong data-expanded-preset>—</strong></div></div><div class="en-expanded-phase-wrap"><dl class="en-expanded-phases" aria-label="Messwerte je Phase">'+[1,2,3].map(i=>'<div><dt>L'+i+'</dt><dd><span data-expanded-voltage="'+(i-1)+'">—</span><span data-expanded-amps="'+(i-1)+'">—</span></dd></div>').join('')+'</dl></div><p class="en-expanded-note" data-expanded-note></p><div class="en-expanded-today"><span>Heute geladen <b data-expanded-today>—</b></span><span>Ladezeit <b data-expanded-time>—</b></span></div><section class="en-expanded-vehicle" hidden><div class="en-expanded-vehicle-heading"><img alt="" data-expanded-vehicle-photo hidden><h3 data-expanded-vehicle-name></h3></div><dl data-expanded-vehicle-facts></dl></section>';
  root.append(panel);
- const chart=document.createElement('figure');chart.className='en-wallbox-chart';
- chart.innerHTML='<figcaption><b>Ladeverlauf</b><span><i></i> Ist <i class="en-target-key"></i> Soll</span></figcaption><svg viewBox="0 0 640 240" role="img" aria-label="Verlauf der gesamten Ladesitzung in Kilowatt"></svg><small data-curve-note>Seit Ladebeginn bis zum Ende.</small>';
+ const chart=document.getElementById('statistics-curve').cloneNode(true);
+ chart.removeAttribute('id');
  panel.insertBefore(chart,panel.querySelector('.en-expanded-metrics'));
  panel.removeAttribute('aria-labelledby');panel.setAttribute('role','button');panel.setAttribute('aria-label','Wallbox verkleinern und zur Übersicht zurückkehren');panel.tabIndex=0;let state=null,connected=false,expanded=false;
- let curve=null,historyAt=0,historyBusy=false,historyFailed=false;
- async function loadCurve(){
-  if(historyBusy||document.hidden||Date.now()-historyAt<3000)return;historyBusy=true;historyAt=Date.now();
-  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),5000);
-  try{
-   const response=await fetch('/api/charge-curve',{cache:'no-store',signal:controller.signal});
-   if(!response.ok)throw new Error('Verlauf nicht verfügbar');
-   const data=await response.json();
-   if(!Array.isArray(data.points)||!Number.isFinite(data.duration_s)||data.duration_s<0)throw new Error('Ungültiger Verlauf');
-   curve=data;historyFailed=false;
-  }catch{historyFailed=true;}
-  finally{clearTimeout(timer);historyBusy=false;if(expanded)drawCurve();}
- }
- function drawCurve(){
-  const duration=Math.max(1,curve?.duration_s||0);
-  const points=(curve?.points||[]).filter(p=>Number.isFinite(p.s)&&p.s>=0&&p.s<=duration).slice(0,257);
-  const known=points.filter(p=>Number.isFinite(p.w)),range=points.filter(p=>Number.isFinite(p.low_w)&&Number.isFinite(p.high_w));
-  const maximum=Math.max(2,Math.ceil(Math.max(0,...points.flatMap(p=>[p.w??0,p.target_w??0,p.high_w??0]))/2000)*2);
-  const x=t=>48+t/duration*576,y=w=>202-w/1000/maximum*176;
-  const path=key=>{let previous=false;return points.map(p=>{if(!Number.isFinite(p[key])){previous=false;return '';}const d=(previous?'L':'M')+x(p.s).toFixed(1)+','+y(p[key]).toFixed(1);previous=true;return d;}).join(' ');};
-  const elapsed=t=>{const minutes=Math.floor(t/60);return Math.floor(minutes/60)+':'+String(minutes%60).padStart(2,'0');};
-  const band=range.length?'M'+range.map(p=>x(p.s).toFixed(1)+','+y(p.high_w).toFixed(1)).join(' L')+' L'+[...range].reverse().map(p=>x(p.s).toFixed(1)+','+y(p.low_w).toFixed(1)).join(' L')+' Z':'';
-  const svg=chart.querySelector('svg');svg.setAttribute('aria-label','Gesamte Ladesitzung seit Ladebeginn, Dauer '+elapsed(curve?.duration_s||0)+' Stunden, Ist und Soll in kW');
-  svg.innerHTML='<g class="en-chart-grid">'+[0,.5,1].map(f=>'<path d="M48 '+(202-f*176)+'H624"/TeeNet/><text x="39" y="'+(206-f*176)+'" text-anchor="end">'+(maximum*f).toLocaleString('de-DE')+'</text>').join('')+'</g><g class="en-chart-labels"><text x="8" y="15">kW</text>'+[0,1,2,3].map(n=>'<text x="'+(48+n/3*576)+'" y="227" text-anchor="'+(n===3?'end':'start')+'">'+elapsed((curve?.duration_s||0)*n/3)+(n===3?' h':'')+'</text>').join('')+'</g><path class="en-chart-range" d="'+band+'"/TeeNet/><path class="en-chart-actual" d="'+path('w')+'"/TeeNet/><path class="en-chart-target" d="'+path('target_w')+'"/TeeNet/>'+(known.length?'<circle class="en-chart-dot" cx="'+x(known.at(-1).s).toFixed(1)+'" cy="'+y(known.at(-1).w).toFixed(1)+'" r="3"/TeeNet/>':'<text class="en-chart-empty" x="336" y="115" text-anchor="middle">'+(historyFailed?'Verlauf derzeit nicht verfügbar':'Noch kein Ladeverlauf')+'</text>');
-  chart.querySelector('[data-curve-note]').textContent=curve?.points?.length?'Seit Ladebeginn · '+(curve.interrupted?'durch Neustart beendet':curve.active?'läuft':'beendet')+(historyFailed?' · Verbindung unterbrochen':'')+(curve.interval_s>5?' · ältere Werte zusammengefasst':'')+'.':'Neue Verläufe werden während der Ladung im Gerät erfasst.';
- }
  const format=(n,unit,digits=2)=>Number.isFinite(n)?n.toLocaleString('de-DE',{minimumFractionDigits:digits,maximumFractionDigits:digits})+' '+unit:'—';
  const put=(q,value)=>{panel.querySelector(q).textContent=value;};
  function renderVehicle(){
@@ -291,15 +317,14 @@ if(typeof window!=='undefined')window.TeeNetWallboxDisplay={reading:wallboxDispl
  }
  function render(){
   if(!expanded)return;
-  drawCurve();renderVehicle();if(connected)loadCurve();
+  TeeNetChargeCurve.show(chart,connected,!!state?.enabled);renderVehicle();
   const s=state||{},fresh=connected&&s.feedback_ok,display=wallboxDisplayReading(s,connected);
   put('[data-expanded-status]',connected?(document.getElementById('charging')?.textContent||'—')+' · '+(s.charge_phases===1?'1-phasig':s.charge_phases===3?'3-phasig':'Phasen unbekannt'):'Gerät nicht erreichbar');
   put('[data-expanded-power-label]',display.http?'Leistung · geschätzt':'Istleistung');
   put('[data-expanded-power]',format(display.power_w===null?null:display.power_w/1000,'kW'));
   panel.querySelector('[data-expanded-estimate-current-wrap]').hidden=!display.http;
   put('[data-expanded-estimate-current]',display.phase_a&&[1,3].includes(s.charge_phases)?display.phase_a.slice(0,s.charge_phases).map(a=>format(a,'A',1)).join(' / '):'—');
-  const factor=s.power_per_amp_kw??(s.charge_phases===1?s.single_power_per_amp_kw:s.three_power_per_amp_kw);
-  put('[data-expanded-target]',format(connected&&Number.isFinite(s.target_current_a)&&Number.isFinite(factor)?s.target_current_a*factor:null,'kW'));
+  put('[data-expanded-target]',format(activeTargetPower(s,connected),'kW'));
   put('[data-expanded-current]',format(connected?s.target_current_a:null,'A'));
   put('[data-expanded-preset]',format(connected?s.manual_power_kw:null,'kW'));
   const voltages=connected&&s.meter_ok&&['wallbox_meter','private'].includes(s.charging_voltage_source)?s.charging_voltage_v:[];
@@ -319,7 +344,8 @@ if(typeof window!=='undefined')window.TeeNetWallboxDisplay={reading:wallboxDispl
  }
  open.addEventListener('click',()=>setExpanded(true));panel.addEventListener('click',()=>setExpanded(false));
  panel.addEventListener('keydown',e=>{if(e.key==='Escape'||e.key==='Enter'||e.key===' '){e.preventDefault();setExpanded(false);}});
- const hideOnNavigate=()=>{if(expanded&&(document.documentElement.dataset.dashboardView!=='graphic'||location.hash&&location.hash!=='#overview'))setExpanded(false,false);};
+ energy.closeWallbox=()=>{if(expanded)setExpanded(false,false);};
+ const hideOnNavigate=()=>{if(document.documentElement.dataset.dashboardView!=='graphic'||location.hash&&location.hash!=='#overview')energy.closeWallbox();};
  addEventListener('hashchange',hideOnNavigate);
  new MutationObserver(hideOnNavigate).observe(document.documentElement,{attributes:true,attributeFilter:['data-dashboard-view']});
  addEventListener('teenet-vehicle-display',()=>{if(expanded)renderVehicle();});

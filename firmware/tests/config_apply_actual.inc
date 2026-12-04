@@ -16,7 +16,7 @@ static const field_t fields[]={
     FIELD(zero_feed_enabled,'b'),FIELD(house_meter_type,'s'),FIELD(house_meter_host,'s'),FIELD(zero_reserve_w,'f'),FIELD(xemex_coils,'u'),FIELD(wallbox_meter_type,'s'),FIELD(meter_baud,'i'),FIELD(meter_format,'u'),FIELD(house_power_path,'s'),FIELD(mqtt_state_json,'b'),FIELD(battery_protect,'b'),FIELD(battery_reserve_soc,'f'),FIELD(battery_cloud_limit_w,'f'),FIELD(battery_assist_limit_w,'f'),FIELD(phase_switch_enabled,'b'),FIELD(phase_feedback_source,'u'),FIELD(phase_voltage_protocol,'u'),FIELD(phase_voltage_host,'s'),
     FIELD(expert_mode,'b'),FIELD(basic_mode,'b'),FIELD(pv_allocation_enabled,'b'),FIELD(pv_priority,'u'),FIELD(pv_house_priority_w,'f'),FIELD(pv_car_priority_w,'f'),FIELD(control_status_visible,'b'),FIELD(vehicle_soc_enabled,'b'),FIELD(external_mode_input_enabled,'b'),FIELD(evu_input_enabled,'b'),
     FIELD(evu_limit_a,'f'),FIELD(grid_guard_enabled,'b'),
-    FIELD(grid_backup_enabled,'b'),FIELD(shell_native_fallback,'b'),
+    FIELD(grid_backup_enabled,'b'),FIELD(shell_native_fallback,'b'),FIELD(plug_autostart_enabled,'b'),FIELD(plug_autostart_mode,'u'),
     FIELD(xemex_tx_pin,'i'),FIELD(xemex_rx_pin,'i'),FIELD(house_tx_pin,'i'),FIELD(house_rx_pin,'i'),
     FIELD(external_mode_input_pin,'i'),FIELD(evu_input_pin,'i'),FIELD(relay1_pin,'i'),
     FIELD(status_led_pin,'i'),
@@ -74,6 +74,8 @@ static esp_err_t config_apply(httpd_req_t *req,cJSON *o,bool restore) {
     bool restore_http_present=cJSON_HasObjectItem(o,"shell_http_control_enabled");
     bool restore_backup_present=cJSON_HasObjectItem(o,"grid_backup_enabled");
     bool restore_native_present=cJSON_HasObjectItem(o,"shell_native_fallback");
+    bool preferred_mode_given=cJSON_HasObjectItem(o,"plug_autostart_mode");
+    if(restore){next.plug_autostart_enabled=true;next.plug_autostart_mode=MODE_MANUAL;}
     char invalid_field[64]={0};
 
     for(cJSON *i=o->child;i && valid;i=i->next) {
@@ -200,6 +202,12 @@ static esp_err_t config_apply(httpd_req_t *req,cJSON *o,bool restore) {
     LOCK();bool http_conflict=next.shell_http_control_enabled&&evcc_control.configured;UNLOCK();
     if(http_conflict)return config_field_error(req,"shell_http_control_enabled","evcc zuerst deaktivieren.");
     if(next.shell_http_control_enabled&&!next.shell_setup_host[0])return config_field_error(req,"shell_setup_host","IP-Adresse der Shell-Wallbox eintragen.");
+    if(next.plug_autostart_mode!=MODE_MANUAL&&next.plug_autostart_mode!=MODE_PV)
+        return config_field_error(req,"plug_autostart_mode","Ungueltige Ladeart fuer den Autostart.");
+    if(next.plug_autostart_mode==MODE_PV && (next.basic_mode || !next.zero_feed_enabled)){
+        if(preferred_mode_given && !restore)return config_field_error(req,"plug_autostart_mode","PV-Ueberschussladen zuerst aktivieren.");
+        next.plug_autostart_mode=MODE_MANUAL;
+    }
     next.reserved_http_meter_enabled=false;next.reserved_http_meter_host[0]=0;next.reserved_feedback_source=0;
     next.house_meter_password[0]=0;next.wallbox_meter_password[0]=0;
 

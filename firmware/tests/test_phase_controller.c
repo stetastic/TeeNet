@@ -40,10 +40,16 @@ static bool phase_shelly_remote(void){return settings.phase_actuator_type==1;}
 static bool phase_shelly_motion_complete_locked(unsigned goal,int64_t now){(void)goal;(void)now;return false;}
 static bool phase_actuator_begin_locked(uint8_t goal,int64_t now){(void)now;relay_set(0,goal==1);return true;}
 static bool phase_test_active;static bool phase_config_saving,reboot_required;static uint8_t phase_test_goal;
+static bool phase_mqtt_pending,phase_shelly_pending;
+static int64_t phase_idle_unplugged_at;
+static evcc_shell_t evcc_shell;
+static int64_t evcc_shell_at;
 static void phase_test_end_locked(void){phase_test_active=false;}
 static float vehicle_phase_surplus_locked(float watts){return watts;}
 #include "phase_voltage.h"
 static phase_voltage_proof_t phase_voltage;
+static bool phase_single_allowed_locked(int64_t now);
+static void phase_rearm_on_connection_locked(int64_t now);
 #include "phase_controller.inc"
 static bool terms_accepted=true,evcc_configuring,phase_mqtt_saving,wallbox_ready=true;
 static charge_guard_t charge_guard;
@@ -51,8 +57,6 @@ static struct {bool active;} charge_plan;
 static struct {bool stable;} evu_contact;
 enum {PLAN_CLOCK=1};
 static unsigned plan_phase;
-static evcc_shell_t evcc_shell;
-static int64_t evcc_shell_at;
 static bool restart_pending(void){return false;}
 static bool unsupported_meter(void){return false;}
 static bool feedback_ready(int64_t now){(void)now;return true;}
@@ -97,13 +101,70 @@ static void fixture(unsigned phases){
     phase_state=PHASE_READY;phase_candidate=phase_goal=observed=phases;relay_on[0]=phases==1;
     phase_candidate_at=phase_stop_at=phase_zero_at=phase_move_at=phase_hold_until=phase_attempt_at=phase_no_load_since=relay_changed_at=0;
     phase_idle_inhibit=phase_startup=restarting=ota_in_progress=false;fresh_meter=phase_gpio_ready=true;meter_ttl=5000;
+    phase_mqtt_pending=phase_shelly_pending=phase_test_active=false;phase_idle_unplugged_at=0;
     memset(&evcc_control,0,sizeof(evcc_control));memset(&pv_control,0,sizeof(pv_control));memset(&manual_filter,0,sizeof(manual_filter));solar_w=3300;
     evcc_shell=(evcc_shell_t){.state='C',.evcc_usable=true};evcc_shell_at=1000;
 }
-static void step(int64_t now,float amps){
+static void step_with_shell_sample(int64_t now,float amps){
     sample_at=now;actual_at=fresh_meter?now:0;meter_at=wallbox_at=last_sent_current_at=now;
-    evcc_shell_at=now;
     actual_a[0]=amps;actual_a[1]=actual_a[2]=0;phase_step_locked(now);
+}
+static void step(int64_t now,float amps){
+    evcc_shell_at=now;
+    step_with_shell_sample(now,amps);
+}
+static void phase_waits_for_vehicle(void){
+    for(unsigned mode=0;mode<3;mode++){
+        fixture(3);
+        if(mode==0){settings.mode=MODE_MANUAL;settings.manual_phases=1;settings.manual_current_a=10;}
+        if(mode==2){evcc_configure(&evcc_control,true);assert(evcc_set_phases(&evcc_control,1,true,true,1000));}
+        evcc_shell.state='A';
+        for(int64_t now=1000;now<=31000;now+=1000)step(now,0);
+        assert(settings.enabled&&phase_state==PHASE_READY&&!phase_candidate_at&&!relay_changed_at);
+        evcc_shell.state='B';
+        step(32000,0);step(33000,0);
+        assert(phase_state==PHASE_STOPPING&&phase_goal==1);
+        step(34000,0);evcc_shell.state='A';step(35000,0);
+        assert(phase_state==PHASE_READY&&settings.enabled&&!relay_changed_at);
+        evcc_shell.state='B';
+        for(int64_t now=36000;now<=55000;now+=1000)step(now,0);
+        assert(phase_state==PHASE_READY&&settings.charge_phases==1&&relay_on[0]);
+    }
+    fixture(3);evcc_shell.state='B';
+    int64_t stale=evcc_shell_at+EVCC_SHELL_TTL_MS;
+    step_with_shell_sample(stale,0);step_with_shell_sample(stale+1000,0);
+    assert(phase_state==PHASE_READY&&!phase_candidate_at&&!relay_changed_at);
+    evcc_shell.state='?';step(stale+2000,0);step(stale+3000,0);
+    assert(phase_state==PHASE_READY&&!phase_candidate_at&&!relay_changed_at);
+    evcc_shell.state='A';settings.enabled=false;phase_test_active=true;phase_test_goal=1;
+    for(int64_t now=stale+4000;now<=stale+22000;now+=1000)step(now,0);
+    assert(phase_state==PHASE_READY&&settings.charge_phases==1&&relay_on[0]&&!settings.enabled);
+}
+static void replug_after_idle_timeout(void){
+    for(unsigned stopped=0;stopped<=1;stopped++){
+        fixture(3);settings.mode=MODE_MANUAL;settings.manual_phases=1;settings.manual_current_a=10;
+        phase_idle_inhibit=true;
+        evcc_shell.state='B';step(1000,0);
+        assert(phase_idle_inhibit&&!phase_idle_unplugged_at&&!phase_candidate_at);
+        evcc_shell.state='?';step(2000,0);
+        evcc_shell.state='B';step(3000,0);
+        assert(phase_idle_inhibit&&!phase_idle_unplugged_at&&!phase_candidate_at);
+        evcc_shell.state='A';evcc_shell.unplugged=true;step(4000,0);
+        assert(phase_idle_inhibit&&phase_idle_unplugged_at==4000&&!phase_candidate_at);
+        if(stopped){settings.enabled=false;step(5000,0);}
+        evcc_shell.state='B';evcc_shell.unplugged=false;step(6000,0);step(7000,0);
+        assert(!phase_idle_unplugged_at);
+        if(stopped)assert(!settings.enabled&&phase_state==PHASE_READY&&target_locked(7000)==0);
+        else assert(settings.enabled&&!phase_idle_inhibit&&phase_state==PHASE_STOPPING&&phase_goal==1);
+    }
+    fixture(3);settings.mode=MODE_MANUAL;settings.manual_phases=1;phase_idle_inhibit=true;
+    assert(evcc_shell_parse("{\"connectors\":[{\"id\":1}]}",&evcc_shell));step(1000,0);
+    evcc_shell.state='B';step(2000,0);assert(phase_idle_inhibit&&!phase_idle_unplugged_at);
+    assert(evcc_shell_parse("{\"connectors\":[{\"id\":1,\"status\":\"ON\",\"chargingRate\":\"0kw\"}]}",&evcc_shell));
+    step(3000,0);assert(phase_idle_unplugged_at==3000);
+    step_with_shell_sample(3000+EVCC_SHELL_TTL_MS-1,0);assert(phase_idle_unplugged_at==3000);
+    evcc_shell.state='B';evcc_shell.unplugged=false;step(3000+EVCC_SHELL_TTL_MS,0);
+    assert(phase_idle_inhibit&&!phase_idle_unplugged_at&&!phase_candidate_at);
 }
 static void manual_phase_admission(void){
     /* The API commits manual_phases before either candidate-debounce tick.
@@ -311,6 +372,8 @@ int main(int argc,char **argv){
     assert(target_locked(2000)==0); /* PV data back, no surplus */
     settings.grid_backup_enabled=false;pv_available=false;assert(target_locked(2000)==0);pv_available=true;
     manual_phase_admission();
+    phase_waits_for_vehicle();
+    replug_after_idle_timeout();
     fixture(1);settings.mode=MODE_MANUAL;settings.manual_phases=1;settings.enabled=false;
     phase_attempt_at=phase_no_load_since=1000;step(500000,0);
     assert(!phase_idle_inhibit&&!phase_attempt_at&&!phase_no_load_since);

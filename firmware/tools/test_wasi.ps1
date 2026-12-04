@@ -17,17 +17,18 @@ foreach ($extraSuite in @('config_storage','ota_gate')) {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
  }
 }
-foreach ($suite in @('shell_http_runtime','charge_limits','wallbox_modbus_session','tcp_pcb_diagnostic','shell_http_control','shell_http_trial_api','http_display_estimate','normal_offset_trial','control_revision','diagnostic_http','energy_persistence','history_memory','daily_storage','expert_standards','soc_goal','meter_hold','charge_curve','low_current','phase_simple','phase_simple_atom','charge_voltage','sdkconfig','sdkconfig_atom','sungrow','sungrow_network','phase_voltage','session_storage','charge_counter','vehicle_storage','vehicle_config_http','vehicle_plan_http','vehicle_runtime','vehicles','personal_voltage','gpio_relay','upgrade_compat','heatpump','telemetry','telemetry_worker','phase_setup','assets','appearance','boot_check','http_encoding','gpio','gpio_atom','gpio_http','core','pv','battery_regression','energy_profiles','runtime','restart','review','sessions','calibration','hardware','hardware_atom','features','huawei','huawei_reader','network','grid_fallback','fixed_phase','basic_mode','priority','support','support_atom','em24','opendtu','github_release','github_release_atom','evcc','rs485','rs485_io','bounded_socket','control_storage','expert_storage','wallbox_network','phase_status','phase_controller','phase_mqtt','phase_mqtt_storage','http_json','http_post_guard','storage_reset','session_snapshot','xemex_two','mqtt_input','phase_output_network','shelly_phase','json_memory','status_profile','config_apply','plan_http','terms','expert')) {
+foreach ($suite in @('six_kw_brake','shell_http_runtime','charge_limits','wallbox_modbus_session','tcp_pcb_diagnostic','shell_http_control','shell_http_trial_api','http_display_estimate','normal_offset_trial','control_revision','diagnostic_http','energy_persistence','history_memory','daily_storage','expert_standards','soc_goal','meter_hold','charge_curve','low_current','phase_simple','phase_simple_atom','charge_voltage','sdkconfig','sdkconfig_atom','sungrow','sungrow_network','phase_voltage','session_storage','charge_counter','vehicle_storage','vehicle_config_http','vehicle_plan_http','vehicle_runtime','vehicles','personal_voltage','gpio_relay','upgrade_compat','heatpump','telemetry','telemetry_worker','phase_setup','assets','appearance','boot_check','http_encoding','gpio','gpio_atom','gpio_http','core','pv','battery_regression','energy_profiles','runtime','restart','review','sessions','calibration','hardware','hardware_atom','features','huawei','huawei_reader','network','grid_fallback','fixed_phase','basic_mode','priority','support','support_atom','em24','opendtu','github_release','github_release_atom','evcc','rs485','rs485_io','bounded_socket','control_storage','expert_storage','wallbox_network','phase_status','phase_controller','phase_mqtt','phase_mqtt_storage','http_json','http_post_guard','storage_reset','session_snapshot','xemex_two','mqtt_input','phase_output_network','shelly_phase','json_memory','status_profile','config_apply','plan_http','terms','expert')) {
     if ($Only.Count -gt 0 -and $suite -notin $Only) { continue }
     $baseSuite = $suite -replace '_atom$',''
     $defines = @('-DCJSON_NESTING_LIMIT=16')
     if ($suite.EndsWith('_atom') -and $baseSuite -ne 'sdkconfig') { $defines += '-DCONFIG_TEE_BOARD_ATOMS3_LITE=1' }
     if ($baseSuite -eq 'sdkconfig') { $fixture = if ($suite.EndsWith('_atom')) { 'atom' } else { 'n16' }; $expectAtom = if ($suite.EndsWith('_atom')) { 1 } else { 0 }; $defines += @('-DESP_PLATFORM', "-DEXPECT_ATOM=$expectAtom", '-I', "tests/fixtures/sdkconfig-$fixture") }
     $inputFiles = @('main/ems_core.c','main/shelly_phase.c',(Join-Path $jsonDir 'cJSON.c'))
-    if ($suite -in @('shell_http_control','shell_http_runtime')) {
+    if ($suite -in @('shell_http_control','shell_http_runtime','six_kw_brake')) {
         & 'C:/esp-tools/python_env/idf5.3_py3.12_env/Scripts/python.exe' tools/extract_shell_http_uart_test.py
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
+    if ($suite -eq 'six_kw_brake') { $defines += @('-I', '.cache') }
     if ($suite -eq 'control_revision') {
         & 'C:/esp-tools/python_env/idf5.3_py3.12_env/Scripts/python.exe' tools/extract_control_revision_test.py
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -108,7 +109,7 @@ foreach ($suite in @('shell_http_runtime','charge_limits','wallbox_modbus_sessio
     if ($baseSuite -eq 'github_release') { $inputFiles = @('main/github_release.c',(Join-Path $jsonDir 'cJSON.c')) }
     if ($suite -eq 'terms' -or $suite -eq 'plan_http' -or $suite -eq 'phase_mqtt_storage') { $inputFiles += @((Join-Path $jsonDir 'cJSON.c')) }
     if ($suite -eq 'evcc') { $inputFiles = @('main/evcc_bridge.c',(Join-Path $jsonDir 'cJSON.c')) }
-    if ($suite -eq 'shell_http_trial_api') { $inputFiles += @('main/evcc_bridge.c','main/vehicle_profiles.c') }
+    if ($suite -in @('shell_http_trial_api','control_revision')) { $inputFiles += @('main/evcc_bridge.c','main/vehicle_profiles.c') }
     if ($suite -in @('vehicle_config_http','vehicle_plan_http','vehicle_runtime','vehicles','evcc','phase_controller','status_profile')) { $inputFiles += 'main/vehicle_profiles.c' }
     if ($suite -in @('session_snapshot','history_memory')) { $inputFiles += @('main/charge_sessions.c') }
     if ($suite -eq 'sessions') { $inputFiles = @('main/charge_sessions.c') }

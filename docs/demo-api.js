@@ -27,6 +27,8 @@
   cfg.vehicle_fixed_profile=0;cfg.vehicle_manual_soc_prompt=true;cfg.wallbox_shelly_reverse=true;cfg.shell_http_control_enabled=false;
   cfg.grid_backup_enabled=true;
   cfg.shell_native_fallback=true;
+  cfg.plug_autostart_enabled=true;
+  cfg.plug_autostart_mode=3;
   window.teenetDemoShowcase=true;
   const control = { mode: 'pv', enabled: true, current_a: 10, battery_use: true, battery_start_use: false };
   let huaweiProbe={host:'huawei.demo.local',unit_id:1};
@@ -48,6 +50,7 @@
   let planTick=Date.now();
   const events=[];
   function basicConfig(){
+    if(cfg.basic_mode||!cfg.zero_feed_enabled)cfg.plug_autostart_mode=1;
     if(!cfg.basic_mode)return;
     for(const name of ['pv_allocation_enabled','zero_feed_enabled','charge_plan_enabled','battery_protect','vehicle_soc_enabled','pv_display_enabled','relay_board_enabled','external_mode_input_enabled','evu_input_enabled','grid_guard_enabled','phase_switch_enabled','huawei_enabled','huawei_battery','huawei_pv'])cfg[name]=false;
     cfg.expert_mode=false;cfg.house_meter_type='tasmota';control.battery_use=control.battery_start_use=false;
@@ -94,7 +97,57 @@
     return {pv, base, wallbox, battery, charge, house, target};
   }
 
+  function pvStartLimits(count) {
+    const {minimum=7.8,margin=1}=window.TeeNetDemoPvParameters?.()??{};
+    let start=Math.min(cfg.max_charge_a,minimum+margin);
+    if(cfg.battery_protect&&cfg.pv_allocation_enabled&&cfg.pv_priority===1){
+      const cap=cfg.pv_car_priority_w/(230*count);
+      if(cap>=minimum-.01)start=Math.min(start,Math.max(minimum,cap));
+    }
+    return {minimum,start};
+  }
+  function pvStartPreview(m, soc) {
+    const unknown={pv_preview_kw:null,pv_preview_phases:null};
+    if(control.enabled||cfg.basic_mode||!cfg.zero_feed_enabled||rebootRequired)return unknown;
+    // The heat-pump meter adds its physical draw to the signed grid reading, even when hidden.
+    const grid=m.house+(window.TeeNetHeatpumpDemo?.physicalWatts?.()??0);
+    if(!Number.isFinite(grid)||!Number.isFinite(m.wallbox)||m.wallbox>=230*phases())return unknown;
+    const allocate=cfg.battery_protect&&cfg.pv_allocation_enabled;
+    if(cfg.battery_protect&&!Number.isFinite(m.battery))return unknown;
+    if(allocate&&!Number.isFinite(m.charge))return unknown;
+    const generation=Number.isFinite(m.pv)&&m.pv>=0?m.pv:Infinity;
+    const exportW=-grid-(cfg.battery_protect?m.battery:0);
+    const solar=Math.max(0,Math.min(generation,exportW+(allocate?m.charge:0))+Math.min(0,cfg.zero_reserve_w));
+    let watts=solar;
+    if(allocate){
+      if(cfg.pv_priority===0)watts=Math.max(0,solar-(soc>=99?0:cfg.pv_house_priority_w));
+      else if(cfg.pv_priority===1)watts=Math.min(solar,cfg.pv_car_priority_w);
+      else if(soc<99)watts=solar*cfg.pv_car_priority_w/(cfg.pv_car_priority_w+cfg.pv_house_priority_w);
+    }
+    const {minimum}=pvStartLimits(phases()),volts=230,threeMin=minimum*3*volts;
+    let count=phases();
+    const carPriority=cfg.pv_allocation_enabled&&cfg.battery_protect&&cfg.pv_priority===1;
+    if(cfg.phase_switch_enabled){
+      const down=threeMin-300;
+      let up=Math.max(6300,down+800);
+      if(carPriority&&cfg.pv_car_priority_w>=threeMin-5)up=Math.min(up,Math.max(threeMin,cfg.pv_car_priority_w));
+      if(count===3&&watts<down&&watts>=minimum*volts)count=1;
+      else if(count===1&&watts+5>=up)count=3;
+    }
+    const factor=count*volts;
+    let available=Math.min(watts,cfg.max_charge_a*factor);
+    if(!Number.isFinite(available))return unknown;
+    if(available/factor+.0001<pvStartLimits(count).start)available=0;
+    if(cfg.grid_guard_enabled){
+      // These are the same synthetic household phase readings returned in status().
+      const headroom=(cfg.grid_limit_a-(count===1?5.2:7.15))*factor;
+      available=Math.min(available,gridFallback()?8000:headroom);
+    }
+    return available>=minimum*factor?{pv_preview_kw:available/1000,pv_preview_phases:count}:{pv_preview_kw:0,pv_preview_phases:null};
+  }
+
   function status() {
+    const pvLimits=pvStartLimits(phases());
     const m = measurements();
     const stamp=Date.now();
     totalKwh+=Math.max(0,m.wallbox)*Math.max(0,stamp-lastDemoEnergySample)/3600000000;lastDemoEnergySample=stamp;
@@ -113,8 +166,8 @@
     const soc = 73-((Date.now()-started)/3600000)*2;
     return {
       huawei_enabled:cfg.huawei_enabled,huawei_ok:cfg.huawei_enabled,huawei_model:cfg.huawei_enabled?'SUN2000-8KTL-M1':'',battery_source:cfg.huawei_battery?'Huawei':'MQTT',pv_source:cfg.huawei_pv?'Huawei':'MQTT',
-      version:'1.29',build_id:'demo-v1.29',charge_plan:{...plan},charge_plan_enabled:cfg.charge_plan_enabled, token:'demo-token', hostname:'TeeNet-Demo',
-      ...control, mqtt_enabled:cfg.mqtt_enabled, mqtt_ok:true, homeassistant_enabled:cfg.homeassistant_enabled,
+      version:'1.30',build_id:'demo-v1.30',charge_plan:{...plan},charge_plan_enabled:cfg.charge_plan_enabled, token:'demo-token', hostname:'TeeNet-Demo',
+      ...control, preferred_mode:cfg.plug_autostart_mode===3?'pv':'manual', mqtt_enabled:cfg.mqtt_enabled, mqtt_ok:true, homeassistant_enabled:cfg.homeassistant_enabled,
       wifi_ok:true, ap_active:false, ap_forced:false, wifi_fallback:false, station_ip:'teennet.demo.local',
       basic_mode:cfg.basic_mode,expert_mode:cfg.expert_mode, pv_display_enabled:cfg.pv_display_enabled,
       vehicle_soc_enabled:cfg.vehicle_soc_enabled, car_soc_pct:64,
@@ -134,9 +187,10 @@
       measurement_age_s:{wallbox:0,house:0,battery:0,pv:0},
       battery_buffer_remaining_s:0,diagnostic_storage_ok:true,hardware:'ESP32-S3 N16R8',ota_max_bytes:2097152,
       grid_price_kwh:cfg.price_kwh, solar_price_kwh:cfg.solar_price_kwh,
-      target_current_a:m.target/(230*phases()), min_charge_a:8, max_charge_a:cfg.max_charge_a,
+      ...pvStartPreview(m,soc),
+      target_current_a:m.target/(230*phases()), min_charge_a:pvLimits.minimum, max_charge_a:cfg.max_charge_a,
       charge_stop_latched:false, can_unlock:false,charge_retry_s:0, block_reason:!control.enabled?'off':!m.target?(control.mode==='pv'?'pv_waiting':'below_minimum'):gridFallback()?'grid_fallback':'none',
-      pv_start_threshold_a:Math.min(cfg.max_charge_a, cfg.pv_allocation_enabled&&cfg.pv_priority===1&&cfg.pv_car_priority_w/(230*phases())>=8.69?Math.max(8.7,Math.min(9.7,cfg.pv_car_priority_w/(230*phases()))):9.7), pv_wait_s:0, pv_surplus_a:Math.max(0,(m.pv-m.base)/690), control_verified:cfg.control_verified!==false,
+      pv_start_threshold_a:control.battery_start_use&&cfg.battery_protect&&soc>cfg.battery_reserve_soc?pvLimits.minimum:pvLimits.start, pv_wait_s:0, pv_surplus_a:Math.max(0,(m.pv-m.base)/690), control_verified:cfg.control_verified!==false,
       meter_ok:true, wallbox_ok:true, feedback_ok:true, last_sent_age_ms:220,
       meter_a:[amps,amps,amps], actual_a:[amps,amps,amps], reported_a:phases()===1?[amps,0,0]:[amps,amps,amps],
       meter_total_a:amps*3, estimate_w:m.wallbox, wallbox_w:m.wallbox,
@@ -238,6 +292,27 @@
     const body = options.body ? JSON.parse(options.body) : {};
     if (options.method === 'POST') {
       if(url.pathname==='/api/update/github')return json(body.action==='check'?{running:false,installing:false,ok:true,newer:false,version:status().version,message:'Demo: Die aktuelle Version wird angezeigt. Installation nur am echten Gerät.'}:{error:'Installation nur am echten TeeNet-Gerät.'},body.action==='check'?200:400);
+      if (url.pathname === '/api/control' && 'expected_preferred_mode' in body) {
+        const expected=body.expected_preferred_mode;
+        if(!['manual','pv'].includes(expected)||Object.keys(body).length===1)return json({error:'Ungültige Betriebsart.'},400);
+        const preferred=cfg.plug_autostart_mode===3?'pv':'manual',requested=body.mode??control.mode;
+        const effective=cfg.basic_mode||!cfg.zero_feed_enabled||cfg.external_mode_input_enabled?'manual':control.enabled?control.mode:preferred;
+        if((body.enabled??control.enabled)&&requested!=='off'&&(expected!==preferred||requested!==effective||plan.active))
+          return json({error:'Ladebetrieb inzwischen geändert. Aktuelle Auswahl prüfen und erneut versuchen.'},409);
+        delete body.expected_preferred_mode;
+      }
+      if (url.pathname === '/api/control' && 'preferred_mode' in body) {
+        const mode=body.preferred_mode;
+        if(Object.keys(body).length!==1 || !['manual','pv'].includes(mode))return json({error:'Ungültige Betriebsart.'},400);
+        if(plan.active || cfg.external_mode_input_enabled || rebootRequired)return json({error:'Die Betriebsart kann derzeit nicht geändert werden.'},409);
+        if(mode==='pv' && (cfg.basic_mode || !cfg.zero_feed_enabled))return json({error:'PV-Überschussladen ist deaktiviert.'},400);
+        cfg.plug_autostart_mode=mode==='pv'?3:1;
+        if(control.enabled){
+          if(mode==='manual' && control.mode==='pv' && measurements().target>0)control.current_a=measurements().target/(230*phases());
+          control.mode=mode;
+        }
+        return json({ok:true});
+      }
       if (url.pathname === '/api/control') {if(cfg.basic_mode&&(body.mode==='pv'||body.mode==='grid_limit'||'pv_surplus_a' in body||body.battery_use||body.battery_start_use))return json({error:'Im Grundbetrieb nur manuell oder per MQTT laden.'},400);if(body.mode==='manual'&&control.mode==='pv'&&measurements().target>0&&!('current_a' in body))control.current_a=measurements().target/(230*phases());Object.assign(control, body);if(['enabled','mode','current_a'].some(key=>key in body)){plan.active=false;plan.phase='off';logEvent(control.enabled?'control_changed':'user_stop');}}
       else if (url.pathname === '/api/config') {
         const restartFields=["current_offset_a", "evu_input_enabled", "evu_input_pin", "external_mode_input_enabled", "external_mode_input_pin", "fixed_charge_phases", "heatpump_enabled", "heatpump_host", "heatpump_input_topic", "heatpump_output_topic", "heatpump_publish_enabled", "heatpump_source", "house_address", "house_meter_baud", "house_meter_format", "house_meter_type", "house_rs485_host", "house_rs485_interface", "house_rts_pin", "house_rx_pin", "house_tx_pin", "house_xemex_coils", "meter_baud", "meter_format", "meter_rs485_host", "meter_rs485_interface", "min_charge_a", "mqtt_enabled", "mqtt_password", "mqtt_prefix", "mqtt_state_json", "mqtt_uri", "mqtt_username", "nominal_v", "phase_actuator_type", "phase_feedback_closed_is_single", "phase_feedback_enabled", "phase_feedback_source", "phase_mqtt_topic", "phase_output_host", "phase_output_password", "phase_output_switch_id", "phase_output_transport", "phase_shelly_host", "phase_shelly_model", "phase_shelly_password", "phase_shelly_true_three_phase", "phase_switch_enabled", "phase_voltage_host", "phase_voltage_protocol", "power_factor", "relay1_mode", "relay1_pin", "relay_active_low", "relay_board_enabled", "shell_http_control_enabled", "shell_rs485_host", "shell_rs485_interface", "status_led_pin", "sungrow_battery", "sungrow_enabled", "sungrow_host", "sungrow_model", "sungrow_port", "sungrow_profile", "sungrow_pv", "sungrow_unit_id", "version", "wallbox_address", "wallbox_meter_type", "wallbox_rts_pin", "wallbox_rx_pin", "wallbox_shelly_reverse", "wallbox_tx_pin", "wifi_password", "wifi_ssid", "xemex_address", "xemex_coils", "xemex_rts_pin", "xemex_rx_pin", "xemex_tx_pin"];
@@ -277,7 +352,7 @@
       delete settings.wifi_password_set;delete settings.mqtt_password_set;
       if(secrets){settings.wifi_password='demo-password';settings.mqtt_password='demo-password';}
       else {delete settings.wifi_password;delete settings.mqtt_password;}
-      return json({format:'TeeNet-settings',schema:1,build_id:'demo-v1.29',includes_passwords:secrets,settings});
+      return json({format:'TeeNet-settings',schema:1,build_id:'demo-v1.30',includes_passwords:secrets,settings});
     }
     if (url.pathname === '/api/history') return json(history());
     if (url.pathname === '/api/sessions') return json(groupedSessions(url));

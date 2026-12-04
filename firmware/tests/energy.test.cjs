@@ -3,22 +3,29 @@ const assert=require('node:assert/strict');
 const {model}=require('../main/energy.js');
 test('both dashboard views distinguish unknown setpoints and readings from a real stop',()=>{
  const fs=require('node:fs'),vm=require('node:vm');
- const dashboard=fs.readFileSync('main/dashboard.js','utf8').split('\n').find(line=>line.includes("$('charge-target').textContent="));
+ const dashboard=fs.readFileSync('main/dashboard.js','utf8');
+ const targetCalculation=dashboard.slice(dashboard.indexOf('function activeTargetPower('),dashboard.indexOf('function renderPowerControl('));
+ const renderTarget=dashboard.split('\n').filter(line=>line.includes('const targetKw=activeTargetPower(')||line.includes("$('charge-target').textContent=")).join('\n');
  const energy=fs.readFileSync('main/energy.js','utf8');
  const start=energy.indexOf(' function render(){',energy.indexOf(' function renderVehicle(){'));
  const end=energy.indexOf(' function setExpanded(',start);
- assert.ok(dashboard&&start>=0&&end>start);
+ assert.ok(targetCalculation&&renderTarget&&start>=0&&end>start);
  const {wallboxDisplayReading}=require('../main/energy.js');
  const target={},readings={};
  const ctx=vm.createContext({expanded:true,connected:true,valid:true,$:()=>target,
   powerFactor:()=>.69,wallboxDisplayReading,format:n=>Number.isFinite(n)?n:'—',
-  drawCurve(){},renderVehicle(){},loadCurve(){},
+  TeeNetChargeCurve:{show(){}},chart:{},renderVehicle(){},
   panel:{querySelector(){return {};}},document:{getElementById(){return {};}},
   put:(key,val)=>{readings[key]=val;}});
- vm.runInContext(energy.slice(start,end),ctx);
- for(const [current,watts,expectedTarget,expectedPower] of [[null,null,'—','—'],[0,0,0,0],[10,6900,10*.69,6.9]]){
-  ctx.s=ctx.state={target_current_a:current,power_per_amp_kw:.69,wallbox_w:watts,estimate_w:null,feedback_ok:true,actual_a:[10,10,10]};
-  vm.runInContext(dashboard+'\nrender();',ctx);
+ vm.runInContext(targetCalculation+energy.slice(start,end),ctx);
+ for(const [current,watts,phaseFields,online,expectedTarget,expectedPower] of [
+  [null,null,{},true,'—','—'],[0,0,{},true,0,0],[10,6900,{power_per_amp_kw:.69},true,10*.69,6.9],
+  [10,6900,{charge_phases:3,three_power_per_amp_kw:.69},true,10*.69,6.9],
+  [10,6900,{three_power_per_amp_kw:.69},true,'—',6.9],[10,6900,{power_per_amp_kw:.69},false,'—','—']
+ ]){
+  ctx.valid=ctx.connected=online;
+  ctx.s=ctx.state={target_current_a:current,...phaseFields,wallbox_w:watts,estimate_w:null,feedback_ok:true,actual_a:[10,10,10]};
+  vm.runInContext('{'+renderTarget+'}\nrender();',ctx);
   assert.equal(target.textContent,expectedTarget);
   assert.equal(readings['[data-expanded-target]'],target.textContent);
   assert.equal(readings['[data-expanded-power]'],expectedPower);

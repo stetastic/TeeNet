@@ -6,7 +6,57 @@
 static void advance(pv_control_t *c,int64_t from,int64_t to,float available,bool permitted) {
     for(int64_t now=from;now<=to;now+=1000) pv_control_step(c,permitted,available,8,16,now);
 }
+static void test_idle_preview(void) {
+    settings_t s;settings_defaults(&s);
+    s.basic_mode=false;s.zero_feed_enabled=true;s.enabled=false;
+    s.min_charge_a=8;s.max_charge_a=16;s.charge_phases=s.fixed_charge_phases=3;
+    s.zero_reserve_w=0;s.phase_switch_enabled=true;s.battery_protect=false;
+    unsigned phases;const battery_power_t battery={.fresh=true,.charge_w=2000};
+    #define PREVIEW(grid) pv_idle_preview_kw(&s,grid,battery,75,true,NAN,false,NULL,INFINITY,&phases)
+    assert(isnan(PREVIEW(NAN))&&phases==0);
+    assert(PREVIEW(100)==0&&phases==0);
+    assert(PREVIEW(-2000)==0&&phases==0); /* less than 9 A start threshold on L1 */
+    assert(fabsf(PREVIEW(-3000)-3)<.001f&&phases==1);
+    assert(fabsf(PREVIEW(-8000)-8)<.001f&&phases==3);
+    assert(fabsf(PREVIEW(-25000)-11.04f)<.001f&&phases==3);
+    const battery_power_t discharging={.fresh=true,.discharge_w=7000};
+    assert(fabsf(pv_idle_preview_kw(&s,-10000,discharging,75,true,NAN,false,NULL,INFINITY,&phases)-3)<.001f&&phases==1);
+    /* With no battery telemetry a fresh PV meter still bounds the estimate. */
+    assert(pv_idle_preview_kw(&s,-8000,(battery_power_t){0},0,false,300,false,NULL,INFINITY,&phases)==0&&phases==0);
+    s.phase_switch_enabled=false;
+    assert(PREVIEW(-3000)==0&&phases==0);
+    s.battery_protect=true;s.pv_allocation_enabled=true;s.pv_priority=0;s.pv_house_priority_w=4000;
+    assert(fabsf(PREVIEW(-10000)-8)<.001f); /* reserve 4 kW of the 12 kW site budget */
+    s.pv_allocation_enabled=false;
+    s.evu_input_enabled=true;s.evu_limit_a=0;
+    assert(pv_idle_preview_kw(&s,-10000,battery,75,true,NAN,true,NULL,INFINITY,&phases)==0&&phases==0);
+    s.evu_input_enabled=false;s.grid_guard_enabled=true;
+    assert(fabsf(PREVIEW(-15000)-8)<.001f);
+    const float house[3]={10,s.grid_limit_a-7,1};
+    assert(pv_idle_preview_kw(&s,-10000,battery,75,true,NAN,false,house,INFINITY,&phases)==0);
+    s.grid_guard_enabled=false;s.battery_assist_limit_w=4000;s.battery_reserve_soc=40;
+    const battery_power_t night={.fresh=true,.discharge_w=1488};
+    s.phase_switch_enabled=true;
+    assert(pv_idle_preview_kw(&s,-5,night,75,true,1,false,NULL,INFINITY,&phases)==0&&phases==0);
+    assert(pv_idle_preview_kw(&s,-5,night,75,true,NAN,false,NULL,INFINITY,&phases)==0);
+    assert(fabsf(pv_idle_preview_kw(&s,-3000,battery,75,true,NAN,false,NULL,INFINITY,&phases)-3)<.001f);
+    s.zero_reserve_w=4000;
+    assert(PREVIEW(0)==0&&phases==0);
+    s.zero_reserve_w=-1000;
+    assert(fabsf(PREVIEW(-4000)-3)<.001f);
+    s.zero_reserve_w=0;
+    assert(fabsf(pv_idle_preview_kw(&s,-10000,battery,35,true,NAN,false,NULL,7000,&phases)-7)<.001f);
+    assert(fabsf(pv_idle_preview_kw(&s,-10000,battery,75,true,3000,false,NULL,INFINITY,&phases)-3)<.001f&&phases==1);
+    s.pv_allocation_enabled=true;s.pv_priority=0;s.pv_house_priority_w=4000;
+    assert(fabsf(pv_idle_preview_kw(&s,-10000,battery,75,true,7000,false,NULL,INFINITY,&phases)-3)<.001f&&phases==1);
+    battery_power_t unknown={0};
+    assert(isnan(pv_idle_preview_kw(&s,-8000,unknown,75,false,NAN,false,NULL,INFINITY,&phases))&&phases==0);
+    assert(pv_idle_preview_kw(&s,-8000,unknown,75,false,0,false,NULL,INFINITY,&phases)==0);
+    s.enabled=true;assert(isnan(PREVIEW(-15000))&&phases==0);
+    #undef PREVIEW
+}
 int main(void) {
+    test_idle_preview();
     pv_control_t c={0};
     /* Thirty seconds of continuous surplus; a short interruption restarts it. */
     advance(&c,0,29000,9,true); assert(c.target_a==0 && c.wait_ms==1000);

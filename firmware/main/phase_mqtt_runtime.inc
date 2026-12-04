@@ -70,7 +70,7 @@ static bool phase_mqtt_take_locked(int64_t now,uint8_t *goal,uint32_t *generatio
     if(phase_config_saving||!phase_mqtt_pending||phase_state!=PHASE_MOVING||phase_mqtt_goal!=phase_goal||
        !phase_mqtt_allowed||phase_mqtt_saving||!phase_output_link_locked()||
        !phase_mqtt_supported_locked()||!phase_mqtt_zero_locked(now)||
-       (phase_mqtt_goal==1&&(restarting||ota_in_progress)))return false;
+       (phase_mqtt_goal==1&&(restarting||ota_in_progress||!phase_single_allowed_locked(now))))return false;
     phase_mqtt_pending=false;phase_mqtt_inflight=true;
     *goal=phase_mqtt_goal;*generation=phase_mqtt_generation;return true;
 }

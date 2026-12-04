@@ -17,6 +17,9 @@ static struct {bool configured,enabled,preparing,inhibited;unsigned phases;} evc
 static int64_t wallbox_meter_ttl(void){return 5000;}
 static int64_t now_ms(void){return clock_ms;}
 static bool phase_test_active;static bool phase_config_saving,reboot_required;static uint8_t phase_test_goal;
+static bool vehicle_present=true,phase_shelly_pending;
+static bool phase_single_allowed_locked(int64_t now){(void)now;return vehicle_present||phase_test_active;}
+static void phase_rearm_on_connection_locked(int64_t now){(void)now;}
 static void phase_test_end_locked(void){phase_test_active=false;}
 #include "phase_voltage.h"
 static phase_voltage_proof_t phase_voltage;
@@ -79,6 +82,7 @@ static void fixture(void){
     actual_at=meter_at=wallbox_at=last_sent_current_at=clock_ms=1000;memset(actual_a,0,sizeof(actual_a));
     memset(&evcc_control,0,sizeof(evcc_control));memset(&pv_control,0,sizeof(pv_control));memset(&manual_filter,0,sizeof(manual_filter));
     phase_mqtt_pending=phase_mqtt_inflight=false;phase_mqtt_known=phase_mqtt_seen_connection=true;phase_mqtt_assumed=3;phase_mqtt_sent_at=1000;phase_mqtt_generation=0;
+    vehicle_present=true;
     direct_read_ok=true;direct_on=false;direct_writes=0;phase_output_direct_online=false;phase_output_direct_at=phase_output_health_due=0;
 }
 static void step(int64_t now,float a1,float a2,float a3){
@@ -147,11 +151,16 @@ int main(void){
     for(int64_t t=4000;t<=14000;t+=1000)step(t,0,0,4);assert(!published&&!phase_zero_at);
     step(15000,NAN,0,0);assert(!published&&!phase_zero_at);step(16000,-1,0,0);assert(!published&&!phase_zero_at);
     step(17000,0,0,0);step(25000,0,0,0);assert(published==1);
-    /* Revocation drops an unissued job and never parks the external relay. */
+    /* Disconnecting the car cancels a queued command before MQTT can send it. */
     fixture();settings.manual_phases=1;step(2000,10,0,0);step(3000,10,0,0);
     actual_at=meter_at=wallbox_at=last_sent_current_at=clock_ms=4000;memset(actual_a,0,sizeof(actual_a));phase_step_locked(clock_ms);
     actual_at=meter_at=wallbox_at=last_sent_current_at=clock_ms=12000;phase_step_locked(clock_ms);assert(phase_mqtt_pending&&!published);
-    phase_mqtt_allowed=false;phase_mqtt_cancel_locked(true);pump();step(13000,0,0,0);
+    vehicle_present=false;pump();assert(!published&&!phase_mqtt_inflight);
+    step(13000,0,0,0);assert(!published&&!phase_mqtt_pending&&phase_state==PHASE_READY&&settings.enabled);
+    vehicle_present=true;step(14000,0,0,0);step(15000,0,0,0);step(16000,0,0,0);
+    actual_at=meter_at=wallbox_at=last_sent_current_at=clock_ms=24000;phase_step_locked(clock_ms);assert(phase_mqtt_pending&&!published);
+    /* Revocation drops an unissued job and never parks the external relay. */
+    phase_mqtt_allowed=false;phase_mqtt_cancel_locked(true);pump();step(25000,0,0,0);
     assert(!published&&!settings.enabled&&phase_state==PHASE_FAULT);
     fixture();one_phase();phase_mqtt_allowed=false;phase_mqtt_cancel_locked(true);step(20000,0,0,0);assert(published==1);
     /* A late completion cannot restore state after revocation. */

@@ -1,7 +1,7 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const pictures=require('../main/vehicle-pictures.js'),{model}=require('../main/energy.js');
 test('realistic vehicle presets are local transparent WebP assets within the firmware budget',()=>{
- assert.deepEqual(pictures.items.map(p=>p.name),['Standard','VW ID.4','VW Tiguan','Mercedes GLB','Cupra Born','Škoda Enyaq']);
+ assert.deepEqual(pictures.items.map(p=>p.name),['Standard','VW ID.4','VW Tiguan','Mercedes GLB 250 elektrisch','Cupra Born','Škoda Enyaq']);
  const fs=require('node:fs'),path=require('node:path');let total=0;
  for(const [id,file] of [[1,'id4.webp'],[2,'tiguan.webp'],[3,'glb.webp'],[4,'born.webp'],[5,'enyaq.webp']]){
   const uri=pictures.source(id);assert(uri.startsWith('data:image/webp;base64,'));

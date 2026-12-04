@@ -12,6 +12,7 @@ typedef struct {
     /* A disconnected, B connected, C charging, D finished, F fault, ? unknown. */
     char state;
     bool evcc_usable; /* Only states already verified for evcc may release its readiness check. */
+    bool unplugged; /* Positive idle evidence for plug edges, stronger than display state A. */
     char raw[32], reason[40];
     vehicle_session_t session;
     shell_http_sample_t http_control;
@@ -28,6 +29,7 @@ typedef struct {
 bool evcc_shell_parse(const char *body, evcc_shell_t *out);
 bool evcc_shell_fresh(const evcc_shell_t *sample, int64_t at, int64_t now);
 bool shell_vehicle_fresh(const evcc_shell_t *sample, int64_t at, int64_t now);
+bool shell_plug_edge(int64_t *unplugged_at,const evcc_shell_t *sample,int64_t now);
 void evcc_configure(evcc_control_t *control, bool configured);
 void evcc_touch(evcc_control_t *control, int64_t now);
 bool evcc_set_current(evcc_control_t *control, float value, float minimum, float maximum, int64_t now);

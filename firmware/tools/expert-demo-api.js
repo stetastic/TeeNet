@@ -4,6 +4,7 @@
  let standards={};try{standards=JSON.parse(localStorage.getItem(storage+'-standards')||'{}');}catch{}
  let saved={},active={},wrongUntil=0,phaseMqttAllowed=false,actuatorScan=null,outputSetup=null,testUntil=0,testGoal=0;
  try{saved=JSON.parse(localStorage.getItem(storage)||'{}');active=JSON.parse(localStorage.getItem(storage+'-active')||'{}');}catch(e){}
+ window.TeeNetDemoPvParameters=()=>({minimum:active.MIN_CURRENT,margin:active.PV_START_MARGIN});
  try{outputSetup=JSON.parse(localStorage.getItem(storage+'-phase-mqtt-output')||'null');phaseMqttAllowed=outputSetup?.enabled===true;}catch(e){}
  const json=(v,status=200)=>new Response(JSON.stringify(v),{status,headers:{'Content-Type':'application/json'}});
  const plain=(v,status)=>new Response(v,{status});
@@ -77,7 +78,9 @@ function gpioRemember(schema,cfg,next){
    const body=JSON.parse(options.body||'{}');if(url.pathname==='/api/config'||body.action!=='read')return plain('Schuetztest zuerst beenden.',409);
   }
   if(testUntil>Date.now()&&url.pathname==='/api/control'&&options.method==='POST'){
-   const body=JSON.parse(options.body||'{}');if(body.enabled===true)return plain('Schuetztest laeuft. Ladung gesperrt.',409);if(body.enabled===false)testUntil=testGoal=0;
+   const body=JSON.parse(options.body||'{}');
+   if(body.enabled===true || 'preferred_mode' in body)return plain('Schuetztest laeuft. Ladung gesperrt.',409);
+   if(body.enabled===false)testUntil=testGoal=0;
   }
   if(url.origin===location.origin&&url.pathname==='/api/charge-curve'){
    const status=await (await previous('/api/status')).json(),duration=12600;
@@ -242,6 +245,7 @@ function gpioRemember(schema,cfg,next){
    if(state.phase_actuator_type===2){if(!phaseMqttAllowed){state.enabled=false;state.mode='off';state.block_reason='phase_switch';state.phase_state='fehler';}}
    state.phase_test_active=testUntil>Date.now();state.phase_test_goal=state.phase_test_active?testGoal:0;
    if(state.phase_test_active){state.enabled=false;state.evcc_enabled=false;state.charge_phases=testGoal;state.phase_feedback=testGoal;state.phase_state='bereit';state.block_reason='phase_test';}
+   if(state.phase_test_active||state.phase_state==='fehler'){state.pv_preview_kw=null;state.pv_preview_phases=null;}
    if([1,3].includes(state.phase_actuator_type)){
     state.phase_shelly_connected=state.phase_shelly_config_ok=!!cfg.phase_shelly_host;
     state.phase_shelly_output=(cfg.phase_shelly_true_three_phase?state.charge_phases===3:state.charge_phases===1);state.phase_feedback_enabled=state.phase_feedback_source===1;
@@ -253,7 +257,6 @@ function gpioRemember(schema,cfg,next){
    state.phase_output_setup_allowed=stopped;
    state.phase_test_ready=stopped&&!state.reboot_required&&!state.phase_test_active&&!!cfg.phase_switch_enabled&&(state.phase_actuator_type===0||state.phase_actuator_type===2&&phaseMqttAllowed||[1,3].includes(state.phase_actuator_type)&&!!cfg.phase_shelly_host);
    state.phase_test_block=state.phase_test_ready?'':!cfg.phase_switch_enabled?'Phasenumschaltung zuerst einrichten und speichern.':state.reboot_required?'Einstellungen gespeichert. Zuerst neu starten.':!stopped?'Ladung stoppen und aktuelle Strommessung prüfen.':'Shelly-Verbindung oder externe Freigabe fehlt.';
-   state.min_charge_a=active.MIN_CURRENT??7.8;
    for(const key of ['phase_contact1_closed','phase_contact2_closed','phase_feedback_count','phase_shelly_no_closed','phase_shelly_nc_closed'])delete state[key];
    return json(state);
   }

@@ -19,7 +19,7 @@
 #define EMS_CHARGE_STOP_CONFIRM_MS (ems_param_ms(EP_STOP_CONFIRM))
 #define EMS_CHARGE_STOP_LIMIT 5
 #define EMS_CHARGE_STOP_WINDOW_MS (ems_param_ms(EP_STOP_WINDOW))
-#define EMS_SETTINGS_VERSION 40
+#define EMS_SETTINGS_VERSION 41
 #define EMS_STRING_VALUE_(x) #x
 #define EMS_STRING_VALUE(x) EMS_STRING_VALUE_(x)
 /* Keep the legacy blob available to a rollback firmware with an older layout. */
@@ -186,6 +186,8 @@ typedef struct {
     bool shell_http_control_enabled;
     bool grid_backup_enabled; /* Optional grid charging during a data outage. */
     bool shell_native_fallback; /* Let the Shell apply its own communication-loss policy. */
+    bool plug_autostart_enabled;
+    uint8_t plug_autostart_mode; /* MODE_MANUAL or MODE_PV. */
 
 } settings_t;
 bool heatpump_settings_valid(const settings_t *settings);
@@ -265,6 +267,7 @@ float solar_current(const settings_t *s, const float actual[3], float grid_w);
 float pv_allocation_grid(const settings_t *s, const float actual[3], float grid_w,
     float charge_w, float discharge_w, float soc, bool battery_fresh);
 float pv_start_threshold(const settings_t *s);
+unsigned pv_desired_phases(const settings_t *s,float surplus_w);
 float estimated_charge_power(const settings_t *s, const float currents[3]);
 void ems_phase_voltage_override(const float values[3],bool enabled);
 bool ems_phase_voltage_active(void);
@@ -280,6 +283,10 @@ typedef struct {
     uint32_t remaining_ms;
 } battery_buffer_t;
 typedef struct { bool fresh, conflicting; float net_w, charge_w, discharge_w; } battery_power_t;
+float pv_phase_budget_w(const settings_t *s,float measured_w,float allocated_grid_w,battery_power_t power,
+                        float soc,bool soc_fresh,bool assist,bool cloud);
+float pv_idle_preview_kw(const settings_t *s,float grid_w,battery_power_t power,float soc,bool soc_fresh,
+                         float generation_w,bool evu,const float house_a[3],float vehicle_limit_w,unsigned *preview_phases);
 battery_power_t battery_power_normalize(float charge_w,float discharge_w,int64_t charge_at,int64_t discharge_at,int64_t now,int64_t ttl);
 float battery_support_current(battery_buffer_t *buffer,const settings_t *s,const float actual[3],float grid_w,float soc,
     bool soc_fresh,float discharge_w,bool power_fresh,bool cloud_enabled,bool assist_enabled,bool charging,float minimum_a,int64_t now);

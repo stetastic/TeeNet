@@ -25,7 +25,10 @@
       const data=JSON.parse(options.body||'{}');if(!cfg.enabled||!inhibited||data.release!==true)return json({error:'Keine lokale Sperre'},409);
       inhibited=false;return json({ok:true});
     }
-    if(url.origin===location.origin&&url.pathname==='/api/control'&&cfg.enabled&&options.method==='POST')inhibited=true;
+    if(url.origin===location.origin&&url.pathname==='/api/control'&&cfg.enabled&&options.method==='POST'){
+      if('preferred_mode' in JSON.parse(options.body||'{}'))return json({error:'evcc steuert die Ladung.'},409);
+      inhibited=true;
+    }
     if(url.origin===location.origin&&url.pathname==='/api/evcc/config') {
       if(options.method==='POST') {
         const data=JSON.parse(options.body);
@@ -50,6 +53,7 @@
       const s=await response.json();Object.assign(s,{evcc_test_enabled:cfg.enabled,evcc_local_stop:inhibited,terms_accepted:accepted,telemetry_enabled:telemetry,telemetry_decided:telemetryDecided,telemetry_revision:'2026-10-16.1',telemetry_last_ok:false,telemetry_last_age_s:-1,telemetry_delete_pending:false,terms_revision:'2026-10-09.2',evcc_lease_expired:false,evcc_status_known:false,evcc_statuscar:'',vehicle_status_enabled:s.vehicle_status_enabled||cfg.enabled,release_channel:'private-evcc-test'});
       if(!accepted){s.enabled=false;s.mode='off';s.target_current_a=0;s.block_reason='agreement';}
       if(cfg.enabled){s.enabled=false;s.mode='off';s.target_current_a=0;s.block_reason=inhibited?'evcc_local_stop':'evcc_status';}
+      if(!accepted||cfg.enabled){s.pv_preview_kw=null;s.pv_preview_phases=null;}
       return json(s);
     }
     return response;

@@ -1,5 +1,8 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict'),crypto=require('node:crypto');
 const memory=new Map(),ctx=vm.createContext({window:{crypto:crypto.webcrypto},Date,TextDecoder,Uint8Array,Array,Number,Object,Math,Error,sessionStorage:{getItem:k=>memory.get(k),setItem:(k,v)=>memory.set(k,v),removeItem:k=>memory.delete(k)}});
+ctx.window.addEventListener=()=>{};
+ctx.document={documentElement:{dataset:{}},querySelectorAll:()=>[]};
+ctx.location={hash:''};
 vm.runInContext(fs.readFileSync('main/health.js','utf8'),ctx);vm.runInContext(fs.readFileSync('main/firmware.js','utf8'),ctx);
 const h=ctx.window.TeeNetHealth,f=ctx.window.TeeNetFirmware;
 const good={wallbox_meter_type:'xemex',house_meter_type:'tasmota',feedback_ok:true,actual_a:[8,8,8],estimate_w:5520,house_meter_ok:true,house_power_w:-800,battery_soc_ok:true,battery_soc_pct:70,pv_generation_w:8500,wifi_ok:true,mqtt_ok:true,wallbox_ok:true,clock_ok:true,battery_ok:true,house_current_ok:false};

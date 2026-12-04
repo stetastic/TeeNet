@@ -37,3 +37,39 @@ window.TeeNetHealth=(()=>{
   }
   return {observe,reading,ageText,uptimeText,setupChecks,sanitize};
 })();
+
+/* Dashboard startup routing */
+const dashboardSettingsAnchors=new Set([
+  'firmware-update','equipment-settings','opendtu-settings','huawei-settings','sungrow-settings',
+  'relay-settings','connection-settings','shell-settings','meter-settings','house-settings',
+  'hardware-settings','consumption-settings','mqtt-settings','evcc-settings','vehicle-settings',
+  'vehicle-profiles-settings','diagnostic-settings','maintenance','appearance-settings','expert-settings'
+]);
+function dashboardPageFor(anchor){
+  if(anchor==='settings'||dashboardSettingsAnchors.has(anchor))return 'settings';
+  return anchor==='statistics'?'statistics':'overview';
+}
+function markDashboardTab(page){
+  for(const link of document.querySelectorAll('.app-header nav a[href^="#"]')){
+    const active=link.getAttribute('href')==='#'+page;
+    link.classList.toggle('active',active);
+    if(active)link.setAttribute('aria-current','page');
+    else link.removeAttribute('aria-current');
+  }
+}
+function updateInitialDashboardPage(){
+  const page=dashboardPageFor(location.hash.slice(1));
+  document.documentElement.dataset.initialPage=page;
+  markDashboardTab(page);
+}
+updateInitialDashboardPage();
+window.addEventListener('hashchange',updateInitialDashboardPage);
+
+try{
+  const view=localStorage.getItem('teennet-view'),density=localStorage.getItem('teennet-density');
+  const preferences=document.documentElement.dataset;
+  if(['standard','graphic'].includes(view))preferences.dashboardView=view;
+  if(['standard','compact'].includes(density))preferences.dashboardDensity=density;
+  preferences.theme=localStorage.getItem('teennet-theme')==='dark'?'dark':'light';
+  if(localStorage.getItem('teenet-usage-notice-hidden')==='1')preferences.usageNotice='hidden';
+}catch(error){}

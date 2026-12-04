@@ -15,6 +15,8 @@ enum {PHASE_READY,PHASE_STOPPING,PHASE_MOVING,PHASE_SETTLING,PHASE_FAULT};
 static settings_t settings;static bool phase_config_saving,reboot_required;
 static int phase_state;static uint8_t phase_goal,phase_candidate;
 static bool phase_gpio_ready,relay_ready,phase_idle_inhibit,phase_startup,phase_test_active;
+static bool phase_single_allowed_locked(int64_t now){(void)now;return true;}
+static void phase_rearm_on_connection_locked(int64_t now){(void)now;}
 static uint8_t phase_test_goal;static int64_t phase_test_until;
 static bool restarting,ota_in_progress,backup_in_progress,evcc_configuring,boot_validation_pending;
 static bool wifi_online=true,mqtt_online=true,phase_mqtt_allowed,phase_mqtt_saving,pending;

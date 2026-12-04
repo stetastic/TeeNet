@@ -37,7 +37,7 @@ static int64_t vehicle_soc_at[4];
 static bool sdm_meter(void){return false;}
 static bool network_wallbox_meter(void){return false;}
 static void phase_mqtt_cancel_locked(bool stop){assert(locks==1);(void)stop;cancel_calls++;}
-static bool apply_control(cJSON *body){(void)body;apply_calls++;return true;}
+static bool apply_control(cJSON *body,bool *mode_conflict){(void)body;(void)mode_conflict;apply_calls++;return true;}
 static void homeassistant_discovery(bool enabled){(void)enabled;}
 static int esp_mqtt_client_subscribe(int client,const char *topic,int qos){
     assert(client==1&&(qos==0||qos==1)&&subscriptions<20);

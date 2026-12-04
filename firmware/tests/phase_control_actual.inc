@@ -1,3 +1,18 @@
+static bool phase_single_allowed_locked(int64_t now){
+    return phase_test_active||(shell_vehicle_fresh(&evcc_shell,evcc_shell_at,now)&&
+        (evcc_shell.state=='B'||evcc_shell.state=='C'));
+}
+static void phase_rearm_on_connection_locked(int64_t now){
+    if(!phase_idle_inhibit||!settings.enabled||evcc_control.configured||
+       !shell_vehicle_fresh(&evcc_shell,evcc_shell_at,now)){
+        phase_idle_unplugged_at=0;
+        return;
+    }
+    if(shell_plug_edge(&phase_idle_unplugged_at,&evcc_shell,evcc_shell_at)){
+        phase_idle_inhibit=false;
+        phase_attempt_at=phase_no_load_since=phase_hold_until=0;
+    }
+}
 static bool http_regulation_ready_locked(int64_t now) {
     return !evcc_control.configured&&!http_regulator.network_lost_at&&shell_vehicle_fresh(&evcc_shell,evcc_shell_at,now)&&evcc_shell.state!='F'&&
         shell_http_trial_fresh(&evcc_shell.http_control,evcc_shell_at,now)&&!http_regulator.control.fault;
@@ -186,8 +201,9 @@ static void idle_resume_command(settings_t next,bool restart) {
            (restart || !settings.enabled || next.mode!=settings.mode ||
             next.manual_phases!=settings.manual_phases ||
             fabsf(next.manual_current_a-settings.manual_current_a)>=0.05f)) {
-            phase_idle_inhibit=false; phase_hold_until=0;
+            phase_idle_inhibit=false; phase_idle_unplugged_at=0; phase_hold_until=0;
         }
+        if(!next.enabled)phase_idle_unplugged_at=0;
 }
 static bool evcc_ready_locked(int64_t now) {
     return terms_accepted && evcc_shell_fresh(&evcc_shell,evcc_shell_at,now) && evcc_shell.state!='F' &&

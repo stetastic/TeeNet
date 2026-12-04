@@ -64,6 +64,29 @@ static httpd_req_t post(const char *body){
     return req;
 }
 int main(void){
+    fixture();assert(settings.plug_autostart_enabled&&settings.plug_autostart_mode==MODE_MANUAL&&!settings.enabled);
+    assert(!settings.shell_limits_auto&&!settings.shell_setup_host[0]&&settings_valid(&settings));
+    httpd_req_t plug=post("{\"plug_autostart_enabled\":true}");
+    assert(plug.status==200&&prepared_settings.plug_autostart_enabled&&!prepared_settings.enabled);
+    plug=post("{\"plug_autostart_enabled\":true,\"shell_setup_host\":\"192.0.2.65\"}");
+    assert(plug.status==200&&prepared_settings.plug_autostart_enabled&&!prepared_settings.enabled);
+    fixture();plug=post("{\"plug_autostart_enabled\":true,\"shell_limits_auto\":true,\"plug_autostart_mode\":3}");
+    assert(plug.status==400&&strstr(plug.message,"plug_autostart_mode"));
+    plug=post("{\"basic_mode\":false,\"zero_feed_enabled\":true,\"plug_autostart_enabled\":true,\"plug_autostart_mode\":3,\"shell_limits_auto\":true}");
+    assert(plug.status==200&&prepared_settings.plug_autostart_enabled&&prepared_settings.plug_autostart_mode==MODE_PV);
+    assert(settings_apply_live(&settings,&saved_settings,&prepared_settings)&&settings.plug_autostart_enabled&&settings.plug_autostart_mode==MODE_PV&&!settings.enabled);
+    saved_settings=prepared_settings;
+    plug=post("{\"zero_feed_enabled\":false}");assert(plug.status==200&&prepared_settings.plug_autostart_mode==MODE_MANUAL);
+    plug=post("{\"basic_mode\":true}");assert(plug.status==200&&prepared_settings.plug_autostart_mode==MODE_MANUAL);
+    fixture();plug=post("{\"plug_autostart_mode\":2}");assert(plug.status==400&&!prepared_count);
+    plug=post("{\"plug_autostart_enabled\":\"true\"}");assert(plug.status==400&&!prepared_count);
+    fixture();saved_settings.plug_autostart_enabled=false;saved_settings.plug_autostart_mode=MODE_PV;
+    httpd_req_t legacy_plug={0};config_apply(&legacy_plug,cJSON_Parse("{}"),true);
+    assert(legacy_plug.status==200&&prepared_settings.plug_autostart_enabled&&prepared_settings.plug_autostart_mode==MODE_MANUAL);
+    fixture();httpd_req_t saved_off={0};config_apply(&saved_off,cJSON_Parse("{\"plug_autostart_enabled\":false}"),true);
+    assert(saved_off.status==200&&!prepared_settings.plug_autostart_enabled&&!prepared_settings.enabled);
+    saved_settings=prepared_settings;
+    plug=post("{\"price_kwh\":0.30}");assert(plug.status==200&&!prepared_settings.plug_autostart_enabled);
     fixture();httpd_req_t backup_option=post("{\"basic_mode\":false,\"grid_backup_enabled\":true}");
     assert(backup_option.status==200&&prepared_settings.grid_backup_enabled&&!prepared_settings.enabled);
     fixture();backup_option=post("{\"basic_mode\":false,\"grid_backup_enabled\":true,\"shell_native_fallback\":true}");

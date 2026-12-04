@@ -3,7 +3,7 @@ const source=fs.readFileSync('main/energy.js','utf8');
 function setup(server={seen:false},missing=new Set(),saved={}){
  const nodes={},events={},requests=[],storage=new Map(Object.entries(saved));let otherDialog=false,error=false;
  const node=id=>nodes[id]??={dataset:{},open:false,value:'manual',textContent:'',className:'',hidden:false,disabled:false,attrs:{},listeners:{},style:{setProperty(){}},querySelectorAll(){return[];},querySelector(selector){return ['.en-wallbox-node','.en-car-art'].includes(selector)?null:node(id+' '+selector);},setAttribute(key,value){this.attrs[key]=value;},addEventListener(event,fn){this.listeners[event]=fn;},showModal(){this.open=true;},close(){this.open=false;}};
- const context={Number,module:{exports:{}},window:{location:{hash:'#overview'},addEventListener(event,fn){events[event]=fn;}},
+ const context={Number,module:{exports:{}},chargeModeChoiceLocked:()=>false,window:{location:{hash:'#overview'},addEventListener(event,fn){events[event]=fn;}},
   document:{documentElement:{dataset:{}},hidden:false,getElementById:id=>missing.has(id)?null:node(id),addEventListener(){},querySelector(selector){return selector==='dialog[open]'?(otherDialog||node('graphic-notice').open):node(selector);}},
   localStorage:{getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)},
   api:async(path,body)=>{requests.push({path,body});if(error)throw Error('Offline');if(body.graphic_notice_ack===true)server.seen=true;return{};}};

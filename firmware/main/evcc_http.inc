@@ -75,7 +75,7 @@ static esp_err_t evcc_config_post(httpd_req_t *req) {
     if(error!=ESP_OK){LOCK();evcc_configuring=false;UNLOCK();return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"evcc-Einstellung nicht gespeichert.");}
     LOCK();strcpy(evcc_host,selected);evcc_configure(&evcc_control,active);evcc_configuring=false;
     evcc_shell=(evcc_shell_t){.state='?'};strcpy(evcc_shell.reason,"pending");evcc_shell_at=0;evcc_poll_generation++;
-    settings.enabled=false;settings.mode=MODE_OFF;
+    settings.enabled=false;settings.mode=MODE_OFF;plug_autostart_running=false;
     phase_idle_inhibit=false;
     if(charge_plan.active){charge_plan.active=false;plan_phase=PLAN_OFF;plan_dirty=true;plan_revision++;}
     event_locked(active?"evcc_owner":"evcc_off");UNLOCK();return evcc_config_get(req);

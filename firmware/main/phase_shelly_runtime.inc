@@ -163,6 +163,7 @@ static bool phase_shelly_receive_locked(const shelly_phase_feedback_t *feedback,
 }
 static bool phase_shelly_take_command_locked(int64_t now){
     if(phase_config_saving||!phase_shelly_pending||phase_state!=PHASE_MOVING||phase_shelly_goal!=phase_goal||
+       (phase_shelly_goal==1&&!phase_single_allowed_locked(now))||
        !phase_shelly_config_ok||phase_shelly_uncertain||!wifi_online||
        restarting||ota_in_progress||!phase_shelly_zero_locked(now)||
        (!phase_shelly_observed_locked(now)&&!(phase_test_active&&fresh(now,phase_shelly_at,SHELLY_PHASE_TTL_MS))))return false;

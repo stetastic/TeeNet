@@ -2,7 +2,12 @@
 
 const $=id=>document.getElementById(id);
 
-const format=(value,digits=2)=>typeof value==='number'&&Number.isFinite(value)?value.toLocaleString('de-DE',{minimumFractionDigits:digits,maximumFractionDigits:digits}):'—';
+const numberFormats=[];
+function format(value,digits=2){
+  if(!Number.isFinite(value))return '—';
+  const formatter=numberFormats[digits]??=new Intl.NumberFormat('de-DE',{minimumFractionDigits:digits,maximumFractionDigits:digits});
+  return formatter.format(value);
+}
 
 function setTheme(theme){
   const selected=theme==='dark'?'dark':'light';document.documentElement.dataset.theme=selected;
@@ -10,7 +15,6 @@ function setTheme(theme){
   $('theme-light')?.setAttribute('aria-pressed',String(selected==='light'));
   $('theme-dark')?.setAttribute('aria-pressed',String(selected==='dark'));
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content',selected==='dark'?'#0e1821':'#f2f7fa');
-  drawCharts();
 }
 
 async function loadDeviceTheme(){
@@ -35,23 +39,20 @@ Object.assign(reasons,{http_control:'Wallbox-HTTP nicht verfügbar · Ladung ges
 
 Object.assign(reasons,{wallbox:'Keine aktuelle Wallbox-Abfrage · PV-Regelung gesperrt.',pv_waiting:'PV wartet auf ausreichend Überschuss.',pv_starting:'Überschuss wird vor dem Start geprüft.',pv_stopping:'PV-Schwankung überbrücken; bei weiterem Mangel stoppen.',pv_cooldown:'Pause vor erneutem PV-Start.'});
 
-let state=null,history={points:[],days:[]},token='',online=false,dirty=false,batterySliderDirty=false,initialized=false,busy=false,configSaving=false,settingsRebootPending=false,settingsRebootDeferred=false,source=0,toastTimer,uploading=false,powerQueued=false,reserveQueued=false,historyBusy=false,statusFailures=0;
+let state=null,token='',online=false,dirty=false,batterySliderDirty=false,initialized=false,busy=false,configSaving=false,settingsRebootPending=false,settingsRebootDeferred=false,source=0,toastTimer,uploading=false,powerQueued=false,reserveQueued=false,statusFailures=0;
 
-// A stopped session has mode "off". Keep its next selection in this browser
-// without sending a control command or starting a charge.
-let preferredChargeMode=null;
-try{const saved=localStorage.getItem('teennet-charge-mode');if(['manual','pv'].includes(saved))preferredChargeMode=saved;}catch(error){}
-function rememberChargeMode(mode){
-  if(!['manual','pv'].includes(mode)||preferredChargeMode===mode)return;
-  preferredChargeMode=mode;
-  try{localStorage.setItem('teennet-charge-mode',mode);}catch(error){}
-}
 function displayedChargeMode(s){
   if(s.basic_mode||s.zero_feed_enabled===false)return 'manual';
   if(s.charge_plan_enabled&&s.charge_plan?.active)return s.charge_plan.mode==='manual'?'manual':'pv';
   if(s.external_mode_input_enabled)return s.external_mode_contact?'pv':'manual';
   if(s.enabled&&['manual','pv'].includes(s.mode))return s.mode;
-  return preferredChargeMode||(['manual','pv'].includes(s.mode)?s.mode:'manual');
+  return s.preferred_mode==='pv'?'pv':'manual';
+}
+function manualPowerLocked(s){
+  return !s||s.evcc_test_enabled||s.charge_plan?.active||s.phase_test_active||s.firmware_check_pending||!!s.reboot_required;
+}
+function chargeModeChoiceLocked(s){
+  return manualPowerLocked(s)||!!s.external_mode_input_enabled;
 }
 
 reasons.charge_ended='Mehrere Ladeabbrüche in kurzer Zeit. Bitte Ursache prüfen und erneut starten.';
@@ -83,6 +84,7 @@ reasons.grid_backup='Netzladung angefordert · Daten fehlen';
 reasons.wired_backup='Höchststrom über RS485 angefordert · Wallboxmesswerte fehlen';
 reasons.shell_fallback='Die Wallbox regelt selbst · RS485-Antworten pausiert';
 reasons.phase_idle='Kein Ladestrom erkannt · Ladeversuch beendet. Bei Bedarf erneut starten.';
+reasons.phase_vehicle='Einphasiger Start · warte auf ein angeschlossenes Fahrzeug.';
 reasons.evcc_fault='Shell meldet einen Fehler · evcc-Ladung pausiert.';
 reasons.evcc_timeout='evcc-Verbindung ausgefallen · Ladung gestoppt.';
 
@@ -93,14 +95,14 @@ function toast(text,error=false){$('toast').textContent=text;$('toast').classLis
 
 async function api(path,body,timeoutMs=8000,auth=false){const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeoutMs);try{const response=await fetch(path,{signal:controller.signal,cache:'no-store',...(auth?{headers:{'X-EMS-Token':token}}:{}),...(body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-EMS-Token':token},body:JSON.stringify(body)})});if(!response.ok){const raw=(await response.text()).slice(0,2048);let detail;try{detail=JSON.parse(raw);}catch{}const error=new Error((typeof detail?.error==='string'?detail.error:raw).slice(0,240)||`HTTP ${response.status}`);if(typeof detail?.field==='string')error.field=detail.field;throw error;}return await response.json();}finally{clearTimeout(timer);}}
 
-function writes(){const batteryInactive=$('mode').value!=='pv';document.querySelectorAll('#config-form input, #config-form select, #show-wifi-password, #show-mqtt-password').forEach(el=>el.disabled=!online||!initialized||configSaving||!!state?.firmware_check_pending);document.querySelectorAll('[data-write]').forEach(b=>b.disabled=!online||busy||!!state?.firmware_check_pending||(!initialized&&!!b.closest('#config-form'))||((b.id==='battery-toggle'||b.id==='battery-start-toggle')&&(batteryInactive||!state?.battery_protect)));$('current').disabled=!online||busy||!!state?.firmware_check_pending;$('battery-reserve-slider').disabled=!online||busy||batteryInactive||!state?.battery_protect;for(const role of ['house','wallbox'])scanUi(role).button.disabled=!online||busy||!initialized||meterScanning||previewRunning||!!window.teennetFeatures?.networkBusy();window.teennetFeatures?.updateWrites();if($('config-form').elements.basic_mode?.value==='true')document.querySelectorAll('#house-settings input,#house-settings select,#battery-settings input,#hardware-settings input,#relay-settings select,#huawei-settings input').forEach(el=>el.disabled=true);window.teenetEvccTest?.updateWrites(state);window.teenetTerms?.updateWrites();window.teenetExpert?.updateWrites();window.teenetShellyPhase?.updateLive();window.teenetPhaseTest?.update();window.teenetPersonal?.updateWrites();updateTail485();updateHttpControlSetting();}
+function writes(){const batteryInactive=$('mode').value!=='pv';document.querySelectorAll('#config-form input, #config-form select, #show-wifi-password, #show-mqtt-password').forEach(el=>el.disabled=!online||!initialized||configSaving||!!state?.firmware_check_pending);document.querySelectorAll('[data-write]').forEach(b=>b.disabled=!online||busy||!!state?.firmware_check_pending||(!initialized&&!!b.closest('#config-form'))||((b.id==='battery-toggle'||b.id==='battery-start-toggle')&&(batteryInactive||!state?.battery_protect)));document.querySelectorAll('[data-mode]').forEach(button=>{button.disabled=!online||busy||chargeModeChoiceLocked(state)||(button.dataset.mode==='pv'&&(state.basic_mode||state.zero_feed_enabled===false));});$('current').disabled=!online||busy||$('mode').value!=='manual'||manualPowerLocked(state);$('battery-reserve-slider').disabled=!online||busy||batteryInactive||!state?.battery_protect;for(const role of ['house','wallbox'])scanUi(role).button.disabled=!online||busy||!initialized||meterScanning||previewRunning||!!window.teennetFeatures?.networkBusy();window.teennetFeatures?.updateWrites();if($('config-form').elements.basic_mode?.value==='true')document.querySelectorAll('#house-settings input,#house-settings select,#battery-settings input,#hardware-settings input,#relay-settings select,#huawei-settings input').forEach(el=>el.disabled=true);window.teenetEvccTest?.updateWrites(state);window.teenetTerms?.updateWrites();window.teenetExpert?.updateWrites();window.teenetShellyPhase?.updateLive();window.teenetPhaseTest?.update();window.teenetPersonal?.updateWrites();updateTail485();updateHttpControlSetting();}
 
 function showConnection(ok){online=ok;writes();}
 
 function diagnostic(label,value){const box=document.createElement('div');box.textContent=label;const strong=document.createElement('b');strong.textContent=value;box.append(strong);return box;}
 
 function controlStatus(s,valid=true){
-  const help={meter:'#meter-settings',feedback:'#meter-settings',wallbox:'#shell-settings',uart:'#shell-settings',house_meter:'#house-settings',battery_stale:'#mqtt-settings',phase_fault:'#relay-settings',charge_ended:'#diagnostic-settings',reboot:'#maintenance'};
+  const help={meter:'#meter-settings',feedback:'#meter-settings',wallbox:'#shell-settings',uart:'#shell-settings',house_meter:'#house-settings',battery_stale:'#mqtt-settings',phase_fault:'#relay-settings',phase_vehicle:'#shell-settings',charge_ended:'#diagnostic-settings',reboot:'#maintenance'};
   const result=(text,kind='normal')=>({text,kind,help:!valid?'#connection-settings':help[s.block_reason]||((s.phase_state==='fehler'||s.charge_stop_latched)?'#diagnostic-settings':null)});
   const wait=(text,seconds,maximum=false)=>text+(Number.isFinite(seconds)&&seconds>0?` · ${maximum?'höchstens noch':'noch'} ${Math.ceil(seconds)} s`:'');
   if(!valid)return result('Verbindung unterbrochen · Status nicht aktuell','fault');
@@ -118,7 +120,7 @@ function controlStatus(s,valid=true){
   if(s.charge_retry_s>0)return result(wait('Automatischer Wiederanlauf',s.charge_retry_s),'waiting');
   const actual=s.actual_a||[],charging=(s.feedback_ok&&actual.length===3&&actual.every(Number.isFinite)&&Math.max(...actual)>=1)||httpReportedCharging(s,valid);
   if(!s.enabled)return result(charging?'Stopp angefordert · warte auf Ende der Ladung':'Ladung ausgeschaltet',charging?'waiting':'normal');
-  if(s.phase_idle_inhibit)return result('Kein Ladestrom · erneuter Start erforderlich','waiting');
+  if(s.phase_idle_inhibit&&s.block_reason!=='phase_vehicle')return result('Kein Ladestrom · erneuter Start erforderlich','waiting');
   const pvWait={pv_waiting:'Warte auf PV-Überschuss',pv_starting:'PV-Überschuss vor dem Start prüfen',pv_stopping:'PV-Schwankung überbrücken',pv_cooldown:'Pause vor erneutem PV-Start'};
   if(pvWait[s.block_reason])return result(wait(pvWait[s.block_reason],s.pv_wait_s),'waiting');
   if(!['none','grid_fallback'].includes(s.block_reason))return result(reasons[s.block_reason]||'Ladung pausiert','waiting');
@@ -252,7 +254,9 @@ function render(){if(!state)return;const s=state,valid=online;
   $('time-note').textContent=s.clock_ok?'':'Uhrzeit wird synchronisiert …';$('time-note').hidden=s.clock_ok;
 
   $('current').max=powerSteps().length-1;
-  if(!dirty){const mode=displayedChargeMode(s);$('mode').value=mode;if(s.enabled&&!s.evcc_test_enabled)rememberChargeMode(mode);$('current').value=powerStepForCurrent(s.current_a);}
+  $('mode').value=displayedChargeMode(s);
+  if(dirty&&($('mode').value!=='manual'||manualPowerLocked(s))){dirty=false;powerQueued=false;}
+  if(!dirty)$('current').value=powerStepForCurrent(s.current_a);
 
   document.querySelector('.mode-picker').hidden=!!s.basic_mode;
   if(s.basic_mode||s.zero_feed_enabled===false)$('mode').value='manual';
@@ -260,8 +264,8 @@ function render(){if(!state)return;const s=state,valid=online;
   $('pv-allocation-status').textContent=s.pv_allocation_ready?`PV-Priorität: ${['Hausakku zuerst','Auto zuerst','Anteilig aufteilen'][s.pv_priority]}`:'PV-Priorität pausiert · Akkuleistungswerte fehlen';
   document.querySelectorAll('[data-mode]').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.mode===$('mode').value)));
 
-  $('manual-current-label').hidden=$('mode').value!=='manual';
-  updateDesiredPower();
+  const targetKw=activeTargetPower(s,valid);
+  renderPowerControl(s,targetKw);
 
   const lastSoc=TeeNetHealth.reading(s,'battery',valid),soc=valid&&Number.isFinite(s.battery_soc_pct)?Math.max(0,Math.min(100,s.battery_soc_pct)):lastSoc.value;
   $('battery-soc-label').textContent=!lastSoc.fresh&&soc!==null?`% · ${TeeNetHealth.ageText(lastSoc.age)}`:'% Ladezustand';
@@ -287,7 +291,7 @@ function render(){if(!state)return;const s=state,valid=online;
   $('apply-control').textContent=chargeButtonLabel(s,valid,displayCharging);
   $('apply-control').classList.toggle('primary-button',!!s.enabled);
   $('apply-control').setAttribute('aria-pressed',String(!!s.enabled));
-  $('charge-target').textContent=format(valid&&Number.isFinite(s.target_current_a)?s.target_current_a*powerFactor():null,1);
+  $('charge-target').textContent=format(targetKw,1);
 
   $('session-prices').textContent=`Netz ${format((s.grid_price_kwh??.25)*100,0)} ct · Solar / Akku ${format((s.solar_price_kwh??.08)*100,0)} ct je kWh`;
 
@@ -330,34 +334,7 @@ function render(){if(!state)return;const s=state,valid=online;
 
 }
 
-function chartColors(){return document.documentElement.dataset.theme==='dark'?{text:'#a4b7c6',grid:'#304454',line:'#54c5e3',fill:'#54c5e31c'}:{text:'#728378',grid:'#edf1ed',line:'#438b70',fill:'#2c806717'};}
-function chartBase(canvas,max,unit){const rect=canvas.getBoundingClientRect(),ratio=window.devicePixelRatio||1;canvas.width=Math.round(rect.width*ratio);canvas.height=Math.round(rect.height*ratio);const c=canvas.getContext('2d'),colors=chartColors();c.scale(ratio,ratio);const w=rect.width,h=rect.height,left=44,right=12,top=17,bottom=30;const plot={x:left,y:top,w:w-left-right,h:h-top-bottom};c.font='10px system-ui';c.fillStyle=colors.text;c.fillText(unit,3,10);for(let i=0;i<=4;i++){const y=top+plot.h*i/4;c.strokeStyle=colors.grid;c.beginPath();c.moveTo(left,y);c.lineTo(w-right,y);c.stroke();c.fillStyle=colors.text;c.fillText(format(max*(1-i/4),max>=10?0:1),3,y+4);}return {c,plot,w,h};}
-
-function drawCharts(){if(!$('statistics').hidden&&!document.hidden)drawPower();}
-
-function renderDailyValues(){
-  if(!$('daily-archive').open)return;
-  const key=source===0?'estimate_kwh':'wallbox_kwh';
-  const rows=(history.days||[]).slice().reverse().map(day=>{
-    const row=document.createElement('div'),label=document.createElement('dt'),value=document.createElement('dd');
-    const date=String(day.date);
-    label.textContent=date.slice(6,8)+'.'+date.slice(4,6)+'.'+date.slice(0,4);
-    value.textContent=Number.isFinite(day[key])?format(day[key],2)+' kWh':'—';
-    row.append(label,value);
-    return row;
-  });
-  $('daily-values').replaceChildren(...rows);
-  $('daily-empty').hidden=rows.length>0;
-}
-$('daily-archive').addEventListener('toggle',renderDailyValues);
-
-function drawPower(){const key=source===0?'estimate_w':'wallbox_w',points=history.points||[],values=points.filter(p=>p[key]!==null).map(p=>p[key]/1000);const max=Math.max(1,...values)*1.15,{c,plot}=chartBase($('power-chart'),max,'kW');$('power-empty').hidden=values.length>0;let previous=null;
-
-  const colors=chartColors();points.forEach(p=>{const value=p[key];if(value===null){previous=null;return;}const x=plot.x+plot.w*(1-p.age_min/119),y=plot.y+plot.h*(1-value/1000/max);if(previous&&previous.age-p.age_min===1){c.fillStyle=colors.fill;c.beginPath();c.moveTo(previous.x,plot.y+plot.h);c.lineTo(previous.x,previous.y);c.lineTo(x,y);c.lineTo(x,plot.y+plot.h);c.closePath();c.fill();c.strokeStyle=colors.line;c.lineWidth=2;c.beginPath();c.moveTo(previous.x,previous.y);c.lineTo(x,y);c.stroke();}c.fillStyle=colors.line;c.beginPath();c.arc(x,y,2.3,0,Math.PI*2);c.fill();previous={x,y,age:p.age_min};});
-
-  c.fillStyle=colors.text;c.textAlign='left';c.fillText('−2 h',plot.x,plot.y+plot.h+22);c.textAlign='center';c.fillText('−1 h',plot.x+plot.w/2,plot.y+plot.h+22);c.textAlign='right';c.fillText('Jetzt',plot.x+plot.w,plot.y+plot.h+22);$('power-chart').title=values.length?`${values.length} Minuten mit Daten. Höchstes Minutenmittel: ${format(Math.max(...values))} kW.`:'Keine Messdaten';}
-
-let sessionsBusy=false,sessionPageOffset=0;
+let sessionsBusy=false,sessionPageOffset=0,deferredSessionPage=null;
 function sessionShare(value,total,cost){return `${format(value,2)} kWh · ${format(cost,2)} € · ${format(total?value/total*100:0,0)} %`;}
 const sessionClock=new Intl.DateTimeFormat('de-DE',{hour:'2-digit',minute:'2-digit',timeZone:'Europe/Berlin'});
 const sessionDate=new Intl.DateTimeFormat('de-DE',{day:'2-digit',month:'2-digit',year:'numeric',timeZone:'Europe/Berlin'});
@@ -482,6 +459,7 @@ async function loadSessions(offset=sessionPageOffset){
   sessionPageOffset=offset;
   if(sessionsBusy||!online||document.hidden)return;
   sessionsBusy=true;
+  deferredSessionPage=null;
   try{
     while(online&&!document.hidden){
       lastSessionsAt=Date.now();
@@ -491,7 +469,8 @@ async function loadSessions(offset=sessionPageOffset){
         const page=await api('/api/sessions?'+query+'&offset='+requestedOffset);
         if(days!==$('session-range').value||requestedOffset!==sessionPageOffset)continue;
         if(requestedOffset&&!page.days.length){sessionPageOffset=0;continue;}
-        renderSessions(page);
+        if(statisticsVisible())renderSessions(page);
+        else deferredSessionPage=page;
       }catch(error){
         if(days!==$('session-range').value||requestedOffset!==sessionPageOffset)continue;
         clearSessions('Sitzungsdaten gerade nicht erreichbar.');
@@ -597,7 +576,11 @@ function updateEquipment(){updateTail485();const f=$('config-form').elements,che
  $('meter-transport-settings').hidden=!meterSerial;$('house-transport-settings').hidden=!houseSerial;
  $('shell-uart-pins').hidden=Number(f.shell_rs485_interface.value)===1;
 
- $('shell-address').hidden=!checked('shell_limits_auto');$('shell-manual-limits').hidden=checked('shell_limits_auto')&&!!state?.shell_limits_ok;
+ const autostart=checked('plug_autostart_enabled');
+ $('plug-autostart-note').hidden=!autostart;
+ $('shell-address').hidden=!checked('shell_limits_auto')&&!checked('phase_switch_enabled')&&!checked('shell_http_control_enabled')&&!autostart;
+ f.shell_setup_host.required=checked('shell_http_control_enabled');
+ $('shell-manual-limits').hidden=checked('shell_limits_auto')&&!!state?.shell_limits_ok;
  $('relay-settings').hidden=basic||!checked('relay_board_enabled');
  $('hardware-settings').hidden=basic||(!checked('external_mode_input_enabled')&&!checked('evu_input_enabled'));
  $('mode-contact-settings').hidden=!checked('external_mode_input_enabled');$('evu-contact-settings').hidden=!checked('evu_input_enabled');
@@ -790,7 +773,50 @@ function powerStepForCurrent(amps){
   return closest;
 }
 function selectedCurrent(){const kw=selectedPower(),phases=phaseForPower(kw),minimum=state.min_charge_a;return kw===0?0:Math.min(state.max_charge_a,Math.max(minimum,kw/powerFactor(phases)));}
-function updateDesiredPower(){const kw=selectedPower(),steps=powerSteps(),phases=phaseForPower(kw);$('desired-power').textContent=kw===0?'Aus':`${format(kw,1)} kW`;$('current').setAttribute('aria-valuetext',kw===0?'Aus':`${format(kw,1)} Kilowatt`);$('power-max').textContent=`${format(steps[steps.length-1],1)} kW`;$('phase-choice').hidden=!state?.phase_switch_enabled||kw===0;$('phase-choice').textContent=`${phases}-phasig`;}
+function activeTargetPower(s,connected){
+  const amps=s.target_current_a;
+  if(!connected||!Number.isFinite(amps)||amps<0)return null;
+  if(amps===0)return 0;
+  const factor=s.power_per_amp_kw??(s.charge_phases===1?s.single_power_per_amp_kw:s.charge_phases===3?s.three_power_per_amp_kw:null);
+  return Number.isFinite(factor)&&factor>0?amps*factor:null;
+}
+
+function renderPowerControl(s,targetKw){
+  const pv=$('mode').value==='pv',field=$('manual-current-label'),label=$('power-control-label');
+  const manual=$('current'),indicator=$('pv-current'),output=$('desired-power');
+  field.hidden=!!s.evcc_test_enabled;
+  field.classList.toggle('automatic-power',pv);
+  manual.hidden=pv;
+  indicator.hidden=!pv;
+  const preview=pv&&s.enabled===false;
+  label.textContent=pv?'Automatischer Sollwert':'Manueller Sollwert';
+  label.title=preview?'Mögliche Ladeleistung aus dem aktuellen PV-Überschuss.':'';
+  label.htmlFor=pv?indicator.id:manual.id;
+  output.setAttribute('for',label.htmlFor);
+  $('power-min').textContent=pv?'0 kW':'Aus';
+  if(!pv){updateDesiredPower();return;}
+
+  const requestedKw=preview?s.pv_preview_kw:targetKw;
+  const kw=online&&Number.isFinite(requestedKw)&&requestedKw>=0?requestedKw:null;
+  const maxPhases=s.phase_switch_enabled?3:(s.fixed_charge_phases??s.charge_phases);
+  // The scale uses the nominal wallbox rating (three phases: 11 kW at 16 A).
+  const nominalKw=maxPhases===3?s.max_charge_a*11/16:s.max_charge_a*.23;
+  const limit=Number.isFinite(nominalKw)&&nominalKw>0?Math.round(nominalKw*10)/10:null;
+  const reading=kw===null?'—':format(kw,1)+' kW';
+  output.textContent=reading;
+  indicator.classList.toggle('unavailable',kw===null||limit===null);
+  if(limit!==null)indicator.max=String(limit);
+  indicator.value=String(Math.min(kw??0,limit??0));
+  indicator.setAttribute('aria-valuetext',kw===null?'Sollleistung nicht verfügbar':reading);
+  $('power-max').textContent=limit===null?'—':limit.toLocaleString('de-DE',{maximumFractionDigits:1})+' kW';
+}
+
+function updateDesiredPower(){
+  const kw=selectedPower(),steps=powerSteps();
+  $('desired-power').textContent=kw===0?'Aus':`${format(kw,1)} kW`;
+  $('current').setAttribute('aria-valuetext',kw===0?'Aus':`${format(kw,1)} Kilowatt`);
+  $('power-max').textContent=`${format(steps[steps.length-1],1)} kW`;
+}
 
 async function action(work){if(busy||!online)return;busy=true;writes();try{await work();}catch(error){toast(error.name==='AbortError'?'Zeitüberschreitung. Verbindung prüfen.':error.message,true);}finally{busy=false;writes();if(powerQueued)queueMicrotask(applyPowerOnRelease);else if(reserveQueued)queueMicrotask(applyReserveOnRelease);}}
 
@@ -883,34 +909,69 @@ $('battery-start-toggle').addEventListener('click',()=>action(async()=>{if(!stat
 $('battery-reserve-slider').addEventListener('input',()=>{batterySliderDirty=true;updateBatterySlider();});
 function applyReserveOnRelease(){if($('mode').value!=='pv'){reserveQueued=false;return;}if(!reserveQueued||busy||!online)return;action(async()=>{reserveQueued=false;const reserve=Number($('battery-reserve-slider').value);const result=await api('/api/config',{battery_reserve_soc:reserve});if(updateSaveStatus(result))throw new Error('Gespeichert. Bitte neu starten, damit die Grenze gilt.');const field=$('config-form').elements.battery_reserve_soc;if(Number(field.value)===configBaseline.battery_reserve_soc)field.value=String(reserve);configBaseline.battery_reserve_soc=reserve;batterySliderDirty=false;await pollStatus();toast(`Entladegrenze ${reserve} % gespeichert.`);});}
 $('battery-reserve-slider').addEventListener('change',()=>{reserveQueued=true;applyReserveOnRelease();});
-$('control-form').addEventListener('input',()=>{dirty=true;updateDesiredPower();});
-$('current').addEventListener('change',()=>{powerQueued=true;applyPowerOnRelease();});
-function applyPowerOnRelease(){if(!powerQueued||busy||!online||$('mode').value!=='manual')return;action(async()=>{do{powerQueued=false;const current=selectedCurrent(),enabled=selectedPower()>0;if(enabled&&!state?.enabled&&window.teenetVehicles?.beforeStart&&!(await window.teenetVehicles.beforeStart()))return;await api('/api/control',{mode:'manual',current_a:current,manual_phases:phaseForPower(selectedPower()),enabled});rememberChargeMode('manual');}while(powerQueued&&online&&$('mode').value==='manual');dirty=false;await pollStatus();toast('Ladeleistung übernommen.');});}
+$('current').addEventListener('input',()=>{
+  if($('current').disabled||$('mode').value!=='manual')return;
+  dirty=true;updateDesiredPower();
+});
+$('current').addEventListener('change',()=>{
+  if($('current').disabled||$('mode').value!=='manual')return;
+  powerQueued=true;applyPowerOnRelease();
+});
+async function refreshDashboardStatus(){
+  if(statusPromise)await statusPromise.catch(()=>{});
+  await pollStatus();
+}
+async function sendDashboardControl(command,expectedMode){
+  if(command.enabled && (expectedMode==='manual'||expectedMode==='pv'))command.expected_preferred_mode=expectedMode;
+  try{await api('/api/control',command);}
+  catch(error){
+    powerQueued=false;dirty=false;
+    await refreshDashboardStatus().catch(()=>{});
+    throw error;
+  }
+}
+function applyPowerOnRelease(){
+  if($('mode').value!=='manual'){powerQueued=false;return;}
+  if(!powerQueued||busy||!online)return;
+  action(async()=>{
+    do{
+      powerQueued=false;
+      const current=selectedCurrent(),power=selectedPower(),enabled=power>0,expected=state?.preferred_mode;
+      if(enabled&&!state?.enabled&&window.teenetVehicles?.beforeStart&&!(await window.teenetVehicles.beforeStart())){
+        dirty=false;await refreshDashboardStatus();return;
+      }
+      await sendDashboardControl({mode:'manual',current_a:current,manual_phases:phaseForPower(power),enabled},expected);
+    }while(powerQueued&&online&&$('mode').value==='manual');
+    dirty=false;await refreshDashboardStatus();toast('Ladeleistung übernommen.');
+  });
+}
 
 document.querySelectorAll('[data-mode]').forEach(el=>el.addEventListener('click',()=>{
-  if(busy||!online)return;
-  if(el.dataset.mode==='pv'&&(state?.basic_mode||state?.zero_feed_enabled===false))return;
-  const mode=el.dataset.mode;$('mode').value=mode;if(mode!=='manual')powerQueued=false;
-  dirty=true;render();
-  // A running session changes policy immediately; only actual phase changes
-  // and missing operating prerequisites require a stop in the controller.
-  if(state?.enabled&&state.mode!==mode)action(async()=>{try{await api('/api/control',{mode});rememberChargeMode(mode);dirty=false;await pollStatus();toast('Betriebsart übernommen.');}catch(error){dirty=false;render();throw error;}});
-  else{rememberChargeMode(mode);dirty=false;render();}
+  if(busy||!online||chargeModeChoiceLocked(state))return;
+  const mode=el.dataset.mode;
+  if(mode==='pv'&&(state.basic_mode||state.zero_feed_enabled===false))return;
+  action(async()=>{
+    powerQueued=false;dirty=false;
+    await sendDashboardControl({preferred_mode:mode});
+    await refreshDashboardStatus();
+    toast('Betriebsart gespeichert.');
+  });
 }));
 
 $('control-form').addEventListener('submit',e=>{e.preventDefault();action(async()=>{
   if(state.phase_test_active){await api('/api/phase-test',{stop:true});toast('Schütztest beendet. Ladung bleibt gestoppt.');}
-  else if(state.enabled||state.evcc_enabled){rememberChargeMode($('mode').value);await api('/api/control',{enabled:false,mode:'off'});toast('Stop-Anforderung gesendet.');}
+  else if(state.enabled||state.evcc_enabled){await api('/api/control',{enabled:false,mode:'off'});toast('Stop-Anforderung gesendet.');}
   else if(state.charge_stop_latched||state.phase_state==='fehler'){
     if(state.can_unlock===false){toast('Zuerst Störung beheben.',true);return;}
     await api('/api/control',{enabled:false,restart:true});toast('Sperre aufgehoben. Zum Laden erneut starten.');
   }else {
     const actual=state.actual_a||[];
     if(state.feedback_ok&&actual.some(a=>Number.isFinite(a)&&a>=1)){toast('Stopp wird noch ausgeführt.');return;}
-    const mode=$('mode').value,enabled=mode!=='manual'||selectedPower()>0;
+    const mode=$('mode').value,enabled=mode!=='manual'||selectedPower()>0,expected=state.preferred_mode;
     if(enabled&&window.teenetVehicles?.beforeStart&&!(await window.teenetVehicles.beforeStart()))return;
-    await api('/api/control',{mode,current_a:selectedCurrent(),manual_phases:phaseForPower(selectedPower()),enabled,restart:enabled});
-    rememberChargeMode(mode);
+    const command={mode,enabled,restart:enabled};
+    if(mode==='manual'){command.current_a=selectedCurrent();command.manual_phases=phaseForPower(selectedPower());}
+    await sendDashboardControl(command,expected);
     toast(enabled?'Start angefordert.':'Zuerst eine Ladeleistung auswählen.');
   }
   dirty=false;await pollStatus();
@@ -1123,9 +1184,16 @@ function refreshStatusProfile(){
 for(let section=$('diagnostic-settings');section;section=section.parentElement)
   if(section.tagName==='DETAILS')section.addEventListener?.('toggle',refreshStatusProfile);
 
-async function loadHistory(){if(historyBusy||!online||document.hidden)return;historyBusy=true;lastHistoryAt=Date.now();try{history=await api('/api/history',undefined,15000);drawCharts();renderDailyValues();}catch(error){}finally{historyBusy=false;}}
+function statisticsVisible(){return !document.hidden&&!$('statistics').hidden;}
+function refreshStatisticsIfDue(){
+  if(!initialized||!online||!statisticsVisible())return;
+  if(deferredSessionPage){renderSessions(deferredSessionPage);deferredSessionPage=null;}
+  const now=Date.now();
+  TeeNetChargeCurve.show($('statistics-curve'),online,!!state?.enabled);
+  if(now-lastSessionsAt>=30000)loadSessions();
+}
 
-let lastHistoryAt=-Infinity,lastSessionsAt=-Infinity;
+let lastSessionsAt=-Infinity;
 
 let pollTimer=null,pollRunning=false;
 function pollDelay(){
@@ -1133,8 +1201,8 @@ function pollDelay(){
   return !$('settings').hidden?5000:10000;
 }
 function schedulePoll(delay=2000){clearTimeout(pollTimer);if(!document.hidden)pollTimer=setTimeout(poll,delay);}
-async function poll(){if(pollRunning||document.hidden)return;pollRunning=true;try{if(busy||uploading)return;await pollStatus();if(!initialized){await loadConfig();initialized=true;updateUnsavedFunctions();writes();}if(!$('statistics').hidden){const now=Date.now();if(now-lastHistoryAt>=60000)loadHistory();if(now-lastSessionsAt>=30000)loadSessions();}}catch(error){if(++statusFailures>=2){showConnection(false);render();}}finally{pollRunning=false;schedulePoll(statusFailures?Math.min(30000,2000*2**Math.min(statusFailures,4)):pollDelay());}}
-document.addEventListener('visibilitychange',()=>{clearTimeout(pollTimer);if(!document.hidden){lastHistoryAt=lastSessionsAt=-Infinity;schedulePoll(0);}});
+async function poll(){if(pollRunning||document.hidden)return;pollRunning=true;try{if(busy||uploading)return;await pollStatus();if(!initialized){await loadConfig();initialized=true;updateUnsavedFunctions();writes();}refreshStatisticsIfDue();}catch(error){if(++statusFailures>=2){showConnection(false);render();}}finally{pollRunning=false;schedulePoll(statusFailures?Math.min(30000,2000*2**Math.min(statusFailures,4)):pollDelay());}}
+document.addEventListener('visibilitychange',()=>{clearTimeout(pollTimer);if(!document.hidden){lastSessionsAt=-Infinity;schedulePoll(0);}});
 
 function updateHeaderOffset(){
   const header=document.querySelector('.app-header');
@@ -1142,11 +1210,46 @@ function updateHeaderOffset(){
   const height=getComputedStyle(header).position==='sticky'?Math.ceil(header.getBoundingClientRect().height)+16:24;
   document.documentElement.style.setProperty('--header-offset',`${height}px`);
 }
-window.addEventListener('resize',()=>{drawCharts();updateHeaderOffset();});
+window.addEventListener('resize',updateHeaderOffset);
 if(typeof ResizeObserver!=='undefined')new ResizeObserver(updateHeaderOffset).observe(document.querySelector('.app-header'));
 updateHeaderOffset();
 
-function showPage(){const anchor=location.hash.slice(1),groups=['firmware-update','equipment-settings','opendtu-settings','huawei-settings','sungrow-settings','relay-settings','connection-settings','shell-settings','meter-settings','house-settings','hardware-settings','consumption-settings','mqtt-settings','evcc-settings','vehicle-settings','vehicle-profiles-settings','diagnostic-settings','maintenance','appearance-settings','expert-settings'];const page=anchor==='statistics'?'statistics':anchor==='settings'||groups.includes(anchor)?'settings':'overview';for(const id of ['overview','statistics','settings'])$(id).hidden=id!==page;document.querySelector('.status-wrap').hidden=page!=='overview';document.querySelectorAll('nav a').forEach(a=>{const active=a.getAttribute('href')==='#'+page;a.classList.toggle('active',active);if(active)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});if(page==='statistics'&&initialized){loadHistory();loadSessions();}if(groups.includes(anchor)){for(let section=$(anchor);section;section=section.parentElement)if(section.tagName==='DETAILS')section.open=true;}requestAnimationFrame(()=>{drawCharts();if(groups.includes(anchor))$(anchor).scrollIntoView({block:'start'});else window.scrollTo(0,0);});refreshStatusProfile();}
+let pageFrame;
+function showPage(){
+  const anchor=location.hash.slice(1);
+  const section=dashboardSettingsAnchors.has(anchor)?$(anchor):null;
+  const page=dashboardPageFor(anchor);
+  for(const id of ['overview','statistics','settings'])$(id).hidden=id!==page;
+  document.querySelector('.status-wrap').hidden=page!=='overview';
+  markDashboardTab(page);
+  delete document.documentElement.dataset.initialPage;
+  if(section){
+    for(let parent=section;parent;parent=parent.parentElement)if(parent.tagName==='DETAILS')parent.open=true;
+  }else window.scrollTo({top:0,left:0,behavior:'instant'});
+  cancelAnimationFrame(pageFrame);
+  pageFrame=requestAnimationFrame(()=>{
+    if(location.hash.slice(1)!==anchor)return;
+    if(section)section.scrollIntoView({block:'start',behavior:'instant'});
+    if(page==='statistics')refreshStatisticsIfDue();
+  });
+  refreshStatusProfile();
+}
+
+function navigateMainTab(event){
+  if(event.defaultPrevented||event.button!==0||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return;
+  const hash=event.currentTarget.hash;
+  if(!['#overview','#statistics','#settings'].includes(hash))return;
+  event.preventDefault();
+  if(hash==='#overview')window.TeeNetEnergy?.closeWallbox?.();
+  if(location.hash===hash){
+    window.scrollTo({top:0,left:0,behavior:'instant'});
+    return;
+  }
+  // Commit the tab in this click, before the browser can paint the previous page.
+  const oldURL=location.href;
+  window.history.pushState(null,'',hash);
+  window.dispatchEvent(new HashChangeEvent('hashchange',{oldURL,newURL:location.href}));
+}
 
 const donateUrl=$('donate-link').href;
 let qrLoading=false;
@@ -1183,6 +1286,8 @@ $('theme-dark').addEventListener('click',()=>selectTheme('dark'));
 setTheme(document.documentElement.dataset.theme);
 loadDeviceTheme();
 
+document.querySelectorAll('nav a[href^="#"]').forEach(link=>link.addEventListener('click',navigateMainTab));
+window.removeEventListener('hashchange',updateInitialDashboardPage);
 window.addEventListener('hashchange',showPage);
 
 // Automatic update notice: checks only while the interface is open; never installs.
@@ -1359,7 +1464,7 @@ showPage();writes();poll();
  function renew(){clearTimeout(timer);timer=setTimeout(()=>lock(),15*60*1000);}
  function lock(){window.teenetPersonal?.lock();window.teenetPhaseTest?.close();clearTimeout(timer);pin='';snapshot=null;rows=[];gpioRows=[];el('expert-content').hidden=true;el('expert-lock').hidden=false;el('expert-parameters').replaceChildren();el('expert-gpio-roles')?.replaceChildren();el('expert-pin').value='';update();message('Expertenbereich gesperrt.');}
  function chargingActive(){return !!(state?.enabled||state?.evcc_enabled||(state?.evcc_test_enabled&&!state.evcc_local_stop&&!state.evcc_lease_expired)||state?.actual_a?.some(a=>typeof a==='number'&&Number.isFinite(a)&&a>=1));}
- async function stopExpertCharging(){if(!pin||working||busy||!online)return;await action(async()=>{rememberChargeMode(el('mode').value);await api('/api/control',{enabled:false,mode:'off'});await pollStatus();message('Stopp angefordert. Parameter werden nach bestätigtem Stillstand freigegeben.');});}
+ async function stopExpertCharging(){if(!pin||working||busy||!online)return;await action(async()=>{await api('/api/control',{enabled:false,mode:'off'});await pollStatus();message('Stopp angefordert. Parameter werden nach bestätigtem Stillstand freigegeben.');});}
  function editAllowed(){return !state?.phase_test_active&&!state?.firmware_check_pending&&online&&initialized&&!busy&&!uploading&&!configSaving&&state?.enabled===false&&!chargingActive()&&!state.phase_switching&&(!state.phase_switch_enabled||state.phase_state==='bereit')&&state.meter_ok===true&&Array.isArray(state.actual_a)&&state.actual_a.length===3&&state.actual_a.every(a=>typeof a==='number'&&Number.isFinite(a)&&a>=0&&a<1);}
  function curveModel(phases=3){
   const setting=key=>{const row=rows.find(r=>r.key===key),n=row?value(row):NaN;return Number.isFinite(n)&&n>=row?.min&&n<=row?.max?n:row?.standard??1;};

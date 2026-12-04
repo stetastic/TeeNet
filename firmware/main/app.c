@@ -140,6 +140,7 @@ static normal_offset_trial_t normal_offset_trial;
 static uint32_t trial_uart_sequence,trial_http_sequence;
 #endif
 static uint32_t evcc_poll_generation;
+static bool plug_autostart_running;
 static bool evcc_configuring;
 #define TERMS_REVISION "2026-10-09.2"
 static bool terms_accepted;
@@ -170,6 +171,10 @@ static int64_t plan_save_attempt;
 static pv_control_t pv_control;
 
 static charge_guard_t charge_guard;
+#include "six_kw_brake.h"
+static six_kw_brake_t six_brake;
+static uint32_t six_brake_tx_count;
+static float six_brake_last_delta_a;
 static manual_report_filter_t manual_filter;
 static current_calibration_t current_calibration;
 static bool calibration_dirty;
@@ -236,6 +241,7 @@ static int64_t phase_candidate_at,phase_stop_at,phase_zero_at,phase_move_at,phas
 static bool phase_startup=true;
 static int64_t phase_attempt_at,phase_no_load_since;
 static bool phase_idle_inhibit;
+static int64_t phase_idle_unplugged_at;
 static bool phase_test_active,phase_config_saving;
 static uint8_t phase_test_goal;
 static int64_t phase_test_until;
@@ -607,6 +613,21 @@ static float active_min_a(void) { return settings.min_charge_a; }
     /* Fixed contact assignment: GPIO13 closed to GND confirms three phases;
        optional GPIO14 closed confirms one phase. Two contacts must be opposite. */
 #include "phase_voltage_runtime.inc"
+static bool phase_single_allowed_locked(int64_t now){
+    return phase_test_active||(shell_vehicle_fresh(&evcc_shell,evcc_shell_at,now)&&
+        (evcc_shell.state=='B'||evcc_shell.state=='C'));
+}
+static void phase_rearm_on_connection_locked(int64_t now){
+    if(!phase_idle_inhibit||!settings.enabled||evcc_control.configured||
+       !shell_vehicle_fresh(&evcc_shell,evcc_shell_at,now)){
+        phase_idle_unplugged_at=0;
+        return;
+    }
+    if(shell_plug_edge(&phase_idle_unplugged_at,&evcc_shell,evcc_shell_at)){
+        phase_idle_inhibit=false;
+        phase_attempt_at=phase_no_load_since=phase_hold_until=0;
+    }
+}
 #include "phase_mqtt_runtime.inc"
 #include "phase_shelly_runtime.inc"
 #include "phase_config_guard.inc"
@@ -735,14 +756,8 @@ static float phase_surplus_w_locked(int64_t now) {
     if(!fresh(now,house_power_at,house_meter_ttl()) || !fresh(now,actual_at,wallbox_meter_ttl())) return NAN;
     float measured=estimated_charge_power(&settings,actual_a);
     if(!isfinite(measured)) return NAN;
-    battery_power_t power=battery_power_locked(now);
-    float reserve=settings.battery_protect?(power.fresh?power.discharge_w:EMS_BATTERY_DISCHARGE_MAX_W):0;
-    float allowance=0;
-    if(settings.battery_protect && power.fresh && fresh(now,battery_soc_at,EMS_INPUT_TTL) && battery_soc>settings.battery_reserve_soc) {
-        if(battery_start_use)allowance=settings.battery_assist_limit_w;
-        else if(battery_buffer.active)allowance=fminf(power.discharge_w,settings.battery_cloud_limit_w);
-    }
-    return measured-allocation_grid_locked(now,house_power_w)+settings.zero_reserve_w-reserve+allowance;
+    return pv_phase_budget_w(&settings,measured,allocation_grid_locked(now,house_power_w),battery_power_locked(now),
+        battery_soc,fresh(now,battery_soc_at,EMS_INPUT_TTL),battery_start_use,battery_buffer.active);
 }
 
 
@@ -980,6 +995,8 @@ static const char *block_reason_locked(int64_t now) {
     if(grid_backup_requested_locked(now)&&target_locked(now)>0)return "grid_backup";
     if(phase_shelly_rechecking&&phase_state==PHASE_SETTLING)return "phase_reconnect";
     if(settings.phase_switch_enabled && phase_state!=PHASE_READY) return "phase_switching";
+    if(settings.phase_switch_enabled&&phase_idle_inhibit&&settings.enabled&&!evcc_control.configured&&phase_idle_unplugged_at)
+        return "phase_vehicle";
     if(settings.phase_switch_enabled && phase_idle_inhibit) return "phase_idle";
 
     if(unsupported_meter()) return "unsupported_meter";
@@ -988,6 +1005,8 @@ static const char *block_reason_locked(int64_t now) {
     if(!settings.enabled || settings.mode==MODE_OFF) return "off";
     if(charge_plan.active && plan_phase==PLAN_CLOCK)return "plan_clock";
     if(settings.evu_input_enabled && evu_contact.stable && settings.evu_limit_a<=0) return "evu_stop";
+    if(settings.phase_switch_enabled&&settings.charge_phases==3&&!evcc_control.configured&&
+       settings.mode==MODE_MANUAL&&settings.manual_phases==1&&!phase_single_allowed_locked(now))return "phase_vehicle";
 
     if(charge_guard.latched) return "charge_ended";
     if(charge_guard_blocked(&charge_guard,now)) return "charge_retry";
@@ -1314,6 +1333,33 @@ static void wallbox_task(void *arg) {
         }
         if(!private_smoothed)manual_report_smooth(&manual_filter,&settings,request,report_now,currents);
         bool holding=wallbox_meter_hold_locked(report_now);
+        /* On a large down-step, ease off the reduction once the Shelly measures falling current.
+           All downstream hold, grid and outage overrides still apply. */
+        float six_delta=0.f;
+        bool six_frame=req[0]==settings.wallbox_address&&req[1]==3&&req[2]==0x50&&req[3]==0x0c&&req[4]==0&&req[5]==6;
+        if(six_frame){
+            bool six_allowed=!private_smoothed&&!settings.shell_http_control_enabled&&
+                settings.enabled&&settings.mode==MODE_MANUAL&&settings.charge_phases==3&&settings.manual_phases==3&&
+                !strcmp(settings.wallbox_meter_type,"shelly_gen2")&&!settings.grid_guard_enabled&&
+                !evcc_control.configured&&!phase_test_active&&!charge_plan.active&&!settings.external_mode_input_enabled&&
+                !(settings.evu_input_enabled&&evu_contact.stable)&&!holding&&!wired_backup_locked(report_now)&&
+                !grid_backup_requested_locked(report_now)&&!phase_idle_inhibit&&phase_state==PHASE_READY&&
+                !phase_startup&&fabsf(settings.manual_current_a-request)<0.01f&&wifi_online&&wallbox_ready&&
+                wallbox_control_ready_locked(report_now)&&actual_at==meter_at&&power_at==actual_at&&
+                wallbox_voltage.at==actual_at&&wallbox_voltage.revision==wallbox_meter_revision;
+            float stop_report=settings.grid_limit_a+settings.max_charge_a+1.f;
+            for(unsigned p=0;p<3;++p)
+                if(!isfinite(currents[p])||currents[p]>=stop_report||actual_a[p]>settings.max_charge_a+0.5f)
+                    six_allowed=false;
+            float measured_v[3];
+            bool has_voltage=six_allowed&&charge_voltage_get(&wallbox_voltage,&settings,wallbox_meter_revision,
+                wifi_online,report_now,2500,measured_v);
+            float target_kw=has_voltage?request*(measured_v[0]+measured_v[1]+measured_v[2])*settings.power_factor/1000.f:0;
+            float normal[3]={currents[0],currents[1],currents[2]};
+            six_kw_brake(&six_brake,has_voltage,target_kw>=5.85f&&target_kw<=6.15f,
+                report_now,actual_at,request,settings.grid_limit_a+settings.current_offset_a,actual_a,currents);
+            for(unsigned p=0;p<3;++p)six_delta=fmaxf(six_delta,normal[p]-currents[p]);
+        }
         meter_hold_report(&settings,holding,request,currents);
         if(holding)manual_filter.active=false;
         grid_guard_report_locked(report_now,currents);
@@ -1337,6 +1383,10 @@ static void wallbox_task(void *arg) {
 
                 if(req[1]==3 && req[2]==0x50 && req[3]==0x0c && req[4]==0 && req[5]==6 && len==17) {
 
+                    if(six_delta>0.001f){
+                        ++six_brake_tx_count;
+                        six_brake_last_delta_a=six_delta;
+                    }
                     memcpy(last_sent_a,currents,sizeof(last_sent_a)); last_sent_current_at=wallbox_at;
                     if(http_reply_current)shell_http_trial_transmitted(&http_regulator.control,report_now,
                         http_reply_trigger,wallbox_at,request,settings.charge_phases,
@@ -1585,7 +1635,8 @@ static cJSON *status_json_profile(bool include_token,bool include_diagnostics) {
     if(include_diagnostics) {
         cJSON_AddStringToObject(o,"evcc_statuscar",evcc_shell.raw);
     }
-    bool vehicle_status_enabled=evcc_control.configured||settings.shell_limits_auto||settings.shell_http_control_enabled;
+    bool vehicle_status_enabled=evcc_control.configured||settings.shell_limits_auto||
+        settings.shell_http_control_enabled||(settings.plug_autostart_enabled&&settings.shell_setup_host[0]);
     bool vehicle_status_known=vehicle_status_enabled&&shell_vehicle_fresh(&evcc_shell,evcc_shell_at,now);
     cJSON_AddBoolToObject(o,"vehicle_status_enabled",vehicle_status_enabled);
     cJSON_AddBoolToObject(o,"vehicle_status_known",vehicle_status_known);
@@ -1631,6 +1682,7 @@ static cJSON *status_json_profile(bool include_token,bool include_diagnostics) {
     nullable(ages,"battery",battery_soc_at?(now-battery_soc_at)/1000:0,battery_soc_at>0);
     nullable(ages,"pv",pv_generation_at?(now-pv_generation_at)/1000:0,pv_generation_at>0);
     cJSON_AddStringToObject(o,"mode",mode_name(settings.mode));
+    if(include_token)cJSON_AddStringToObject(o,"preferred_mode",mode_name(settings.plug_autostart_mode));
     cJSON_AddBoolToObject(o,"charge_plan_enabled",settings.charge_plan_enabled);
     cJSON_AddBoolToObject(o,"energy_counter_enabled",energy.primary_metered);
     cJSON_AddBoolToObject(o,"energy_counter_ready",charge_counter.ready);
@@ -1864,10 +1916,13 @@ static cJSON *status_json_profile(bool include_token,bool include_diagnostics) {
 
     cJSON_AddBoolToObject(o,"stop_requested",target_locked(now)<=0);
 
-    cJSON_AddBoolToObject(o,"stop_current_below_1a",target_locked(now)<=0 && actual_ok && actual_a[0]<1 && actual_a[1]<1 && actual_a[2]<1);
+    bool measured_idle=actual_ok&&actual_a[0]<1&&actual_a[1]<1&&actual_a[2]<1;
+    cJSON_AddBoolToObject(o,"stop_current_below_1a",target_locked(now)<=0 && measured_idle);
 
     /* Three transmitted values let the private measurement client use the
        smaller dashboard snapshot instead of allocating full diagnostics. */
+    cJSON_AddNumberToObject(o,"six_brake_tx_count",six_brake_tx_count);
+    cJSON_AddNumberToObject(o,"six_brake_last_delta_a",six_brake_last_delta_a);
     json_add_owned_to_object(o,"last_sent_a",number_array(last_sent_a,3,last_sent_current_at>0));
 
     nullable(o,"last_sent_age_ms",now-last_sent_current_at,last_sent_current_at>0);
@@ -1887,8 +1942,24 @@ static cJSON *status_json_profile(bool include_token,bool include_diagnostics) {
     cJSON_AddBoolToObject(o,"power_is_extrapolated",extrapolated);
 
     cJSON_AddBoolToObject(o,"house_meter_ok",house_power_capable()?fresh(now,house_power_at,house_meter_ttl()):fresh(now,house_current_at,house_meter_ttl()));
-    cJSON_AddBoolToObject(o,"house_power_ok",fresh(now,house_power_at,house_meter_ttl()));
+    bool house_power_ok=fresh(now,house_power_at,house_meter_ttl());
+    cJSON_AddBoolToObject(o,"house_power_ok",house_power_ok);
     bool house_phases_ok=house_currents_ready_locked(now);
+    unsigned preview_phases=0;
+    float preview_kw=NAN;
+    /* A stop request can precede physical rundown. The house reading still
+       includes EV consumption while the meter or Shell reports charging. */
+    bool residual_load=actual_ok?!measured_idle:
+        settings.shell_http_control_enabled&&shell_vehicle_fresh(&evcc_shell,evcc_shell_at,now)&&evcc_shell.http_control.car_charging;
+    if(house_power_ok&&!settings.enabled&&!residual_load&&!evcc_control.configured&&!phase_test_active&&!charge_guard.latched&&
+       phase_state!=PHASE_FAULT&&!boot_validation_failed&&!runtime_watchdog_failed) {
+        float generation=settings.pv_display_enabled&&fresh(now,pv_generation_at,EMS_INPUT_TTL)?pv_generation_w:NAN;
+        preview_kw=pv_idle_preview_kw(&settings,house_power_w,battery_power,battery_soc,
+            fresh(now,battery_soc_at,EMS_INPUT_TTL),generation,evu_contact.stable,
+            house_phases_ok?house_a:NULL,vehicle_phase_surplus_locked(INFINITY),&preview_phases);
+    }
+    nullable(o,"pv_preview_kw",preview_kw,isfinite(preview_kw));
+    nullable(o,"pv_preview_phases",preview_phases,preview_phases!=0);
     cJSON_AddBoolToObject(o,"house_current_ok",house_phases_ok);
     cJSON_AddBoolToObject(o,"grid_guard_enabled",settings.grid_guard_enabled);
     cJSON_AddBoolToObject(o,"grid_guard_ok",!settings.grid_guard_enabled || house_phases_ok);
@@ -2191,7 +2262,67 @@ static void mqtt_state(void) {
     xSemaphoreGive(status_snapshot_lock);
 }
 
-static bool apply_control(cJSON *o) {
+static void prepare_manual_setpoint(settings_t *next,control_mode_t previous,float previous_target,
+                                    bool manual_requested,bool phases_given,bool current_given) {
+    if(manual_requested && !phases_given)next->manual_phases=next->phase_switch_enabled?next->charge_phases:next->fixed_charge_phases;
+    if(manual_requested && previous==MODE_PV && previous_target>0 && !current_given)next->manual_current_a=previous_target;
+    if(next->mode==MODE_MANUAL && next->enabled && next->manual_current_a>=next->min_charge_a)
+        next->manual_current_a=fminf(next->max_charge_a,fmaxf(next->manual_current_a,manual_minimum_current_a(next,next->manual_phases)));
+}
+
+static bool dashboard_mode_allowed_locked(control_mode_t mode) {
+    return terms_accepted && !settings.external_mode_input_enabled && !evcc_control.configured && !evcc_configuring &&
+        !charge_plan.active && !vehicle_plan.active && !backup_in_progress && !ota_in_progress && !restarting &&
+        !phase_test_active && !phase_config_saving && !phase_mqtt_saving && !restart_pending() &&
+        (!settings.enabled || settings.mode==MODE_MANUAL || settings.mode==MODE_PV) &&
+        (mode==MODE_MANUAL || (!settings.basic_mode && settings.zero_feed_enabled));
+}
+
+/* Explicit dashboard choice only. A stop or plan takeover during the flash
+   write must win; never copy an old enabled state back into the controller. */
+static esp_err_t select_dashboard_mode(cJSON *o) {
+    /* Protected by maintenance_flash_lock. NVS may already have written the
+       new blob when cleanup fails. Retry even a selection matching RAM. */
+    static bool storage_uncertain;
+    const cJSON *item=cJSON_GetObjectItemCaseSensitive(o,"preferred_mode");
+    control_mode_t mode;
+    if(!cJSON_IsObject(o) || cJSON_GetArraySize(o)!=1 || !cJSON_IsString(item) ||
+       !parse_mode(item->valuestring,&mode) || (mode!=MODE_MANUAL && mode!=MODE_PV))return ESP_ERR_INVALID_ARG;
+    if(xSemaphoreTake(maintenance_flash_lock,ticks(2000))!=pdTRUE)return ESP_ERR_TIMEOUT;
+    LOCK();
+    if(!dashboard_mode_allowed_locked(mode)){
+        UNLOCK();xSemaphoreGive(maintenance_flash_lock);return ESP_ERR_INVALID_STATE;
+    }
+    settings_t next=saved_settings;
+    bool changed=next.plug_autostart_mode!=mode;
+    next.plug_autostart_mode=mode;
+    UNLOCK();
+    esp_err_t result=(changed||storage_uncertain)?save_config(&next):ESP_OK;
+    if(result==ESP_OK){
+        storage_uncertain=false;
+        LOCK();
+        settings.plug_autostart_mode=saved_settings.plug_autostart_mode=mode;
+        if(settings.enabled && settings.mode!=mode && dashboard_mode_allowed_locked(mode)){
+            int64_t now=now_ms();float previous_target=target_locked(now);control_mode_t previous=settings.mode;
+            settings.mode=mode;
+            prepare_manual_setpoint(&settings,previous,previous_target,mode==MODE_MANUAL,false,false);
+            if(phase_idle_inhibit){
+                phase_idle_inhibit=false;phase_idle_unplugged_at=0;phase_hold_until=0;
+            }
+            memset(&wallbox_meter_hold,0,sizeof(wallbox_meter_hold));
+            mode_transition_locked(previous,previous_target,now);
+            event_locked("control_changed");
+        }
+        UNLOCK();
+    }else if(result==ESP_ERR_NVS_REMOVE_FAILED || storage_uncertain){
+        storage_uncertain=true;
+        result=ESP_ERR_NVS_REMOVE_FAILED;
+    }
+    xSemaphoreGive(maintenance_flash_lock);
+    return result;
+}
+
+static bool apply_control(cJSON *o,bool *mode_conflict) {
     if(!terms_accepted)return false;
 
     if(!cJSON_IsObject(o) || !o->child) return false;
@@ -2222,12 +2353,16 @@ static bool apply_control(cJSON *o) {
     bool transition=false;
     bool user_override=cJSON_GetObjectItem(o,"mode")||cJSON_GetObjectItem(o,"enabled")||cJSON_GetObjectItem(o,"current_a");
 
+    const cJSON *expected_mode=cJSON_GetObjectItemCaseSensitive(o,"expected_preferred_mode");
     for(cJSON *i=o->child;i;i=i->next) {
 
 #if CONFIG_TEE_HTTP_CONTROL_TRIAL
         if(!strcmp(i->string,"expected_event_sequence"))continue;
 #endif
-        if(!strcmp(i->string,"mode")) { valid=cJSON_IsString(i) && parse_mode(i->valuestring,&next.mode); if(valid && next.mode==MODE_MANUAL) manual_mode_requested=true; }
+        if(!strcmp(i->string,"expected_preferred_mode"))
+            valid=i==expected_mode && cJSON_IsString(i) && cJSON_GetArraySize(o)>1 &&
+                (!strcmp(i->valuestring,"manual") || !strcmp(i->valuestring,"pv"));
+        else if(!strcmp(i->string,"mode")) { valid=cJSON_IsString(i) && parse_mode(i->valuestring,&next.mode); if(valid && next.mode==MODE_MANUAL) manual_mode_requested=true; }
         else if(!strcmp(i->string,"manual_phases")) { valid=cJSON_IsNumber(i) && (i->valuedouble==1 || i->valuedouble==3) && (i->valueint==(settings.fixed_charge_phases) || settings.phase_switch_enabled); if(valid){next.manual_phases=i->valueint;manual_phases_explicit=true;} }
 
         else if(!strcmp(i->string,"restart")) { valid=cJSON_IsBool(i); restart=cJSON_IsTrue(i); }
@@ -2249,14 +2384,22 @@ static bool apply_control(cJSON *o) {
 
     }
 
-    if(manual_mode_requested && !manual_phases_explicit) next.manual_phases=next.phase_switch_enabled?settings.charge_phases:next.fixed_charge_phases;
-    if(manual_mode_requested && previous_mode==MODE_PV && previous_target>0 && !cJSON_GetObjectItem(o,"current_a"))next.manual_current_a=previous_target;
-    if(next.mode==MODE_MANUAL && next.enabled && next.manual_current_a>=next.min_charge_a)
-        next.manual_current_a=fminf(next.max_charge_a,fmaxf(next.manual_current_a,manual_minimum_current_a(&next,next.manual_phases)));
+    prepare_manual_setpoint(&next,previous_mode,previous_target,manual_mode_requested,manual_phases_explicit,cJSON_HasObjectItem(o,"current_a"));
     if(!next.phase_switch_enabled && next.manual_phases!=next.fixed_charge_phases)valid=false;
     if(settings.basic_mode && (next.mode==MODE_PV || next.mode==MODE_GRID_LIMIT || pv || next_battery_use || next_battery_start_use))valid=false;
     if((next_battery_use || next_battery_start_use) && (!settings.battery_protect || !settings.zero_feed_enabled)) valid=false;
     if(next.mode==MODE_OFF) next.enabled=false;
+    if(valid && expected_mode && next.enabled){
+        control_mode_t active_mode=settings.enabled?settings.mode:settings.plug_autostart_mode;
+        if(settings.external_mode_input_enabled)active_mode=mode_contact.stable?MODE_PV:MODE_MANUAL;
+        if(settings.basic_mode || !settings.zero_feed_enabled)active_mode=MODE_MANUAL;
+        if(strcmp(expected_mode->valuestring,mode_name(settings.plug_autostart_mode)) ||
+           next.mode!=active_mode || charge_plan.active || vehicle_plan.active ||
+           (settings.external_mode_input_enabled && !contact_gpio_ready)){
+            if(mode_conflict)*mode_conflict=true;
+            UNLOCK();return false;
+        }
+    }
     if(restart && phase_state==PHASE_FAULT && !phase_can_unlock_locked(now_ms())) valid=false;
 
     if(valid && (!pv || !settings.zero_feed_enabled) && !restarting && !ota_in_progress && ((!phase_test_active&&!phase_config_saving) || !next.enabled) && (!restart_pending() || !next.enabled)) {
@@ -2264,6 +2407,10 @@ static bool apply_control(cJSON *o) {
         /* Restore before changing preferences or starting a controller. A
            later persistence pass must not overwrite newly started timers. */
         restore_control_memory_locked(change_at,command_date?command_epoch:0,true);
+        /* Discard an in-flight plug observation that predates an explicit stop. */
+        if(settings.plug_autostart_enabled && !next.enabled &&
+           (cJSON_GetObjectItem(o,"enabled") || cJSON_GetObjectItem(o,"mode")))evcc_poll_generation++;
+        if(user_override && (!settings.enabled || !next.enabled))plug_autostart_running=false;
 
         transition=next.mode!=settings.mode || next.enabled!=settings.enabled;
         if(transition||next.manual_phases!=settings.manual_phases)memset(&wallbox_meter_hold,0,sizeof(wallbox_meter_hold));
@@ -2282,8 +2429,9 @@ static bool apply_control(cJSON *o) {
            (restart || !settings.enabled || next.mode!=settings.mode ||
             next.manual_phases!=settings.manual_phases ||
             fabsf(next.manual_current_a-settings.manual_current_a)>=0.05f)) {
-            phase_idle_inhibit=false; phase_hold_until=0;
+            phase_idle_inhibit=false; phase_idle_unplugged_at=0; phase_hold_until=0;
         }
+        if(!next.enabled)phase_idle_unplugged_at=0;
 
         if(next_battery_use!=battery_use || next_battery_start_use!=battery_start_use) {
             persist_preferences=true;
@@ -2426,7 +2574,7 @@ static bool mqtt_input(const char *suffix,const char *payload) {
 
     } else parsed=false;
 
-    bool ok=parsed && apply_control(o); cJSON_Delete(o); return ok;
+    bool ok=parsed && apply_control(o,NULL); cJSON_Delete(o); return ok;
 
 }
 
@@ -2649,7 +2797,24 @@ static esp_err_t control_handler(httpd_req_t *req) {
 
     cJSON *o=read_json(req); if(!o) return ESP_OK;
 
-    bool ok=apply_control(o); cJSON_Delete(o);
+    if(cJSON_HasObjectItem(o,"preferred_mode")){
+        esp_err_t result=select_dashboard_mode(o);cJSON_Delete(o);
+        if(result==ESP_OK)return ok_json(req);
+        if(result==ESP_ERR_INVALID_ARG)return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"Manuell oder PV-Ueberschussladen waehlen.");
+        if(result==ESP_ERR_INVALID_STATE || result==ESP_ERR_TIMEOUT){
+            httpd_resp_set_status(req,"409 Conflict");return httpd_resp_sendstr(req,"Ladeart derzeit nicht waehlbar. Status pruefen.");
+        }
+        if(result==ESP_ERR_NVS_REMOVE_FAILED)
+            return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,
+                "Gespeicherte Ladeart unklar. Erneut wählen oder nach einem Neustart prüfen.");
+        return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"Ladeart konnte nicht gespeichert werden.");
+    }
+    bool mode_conflict=false;
+    bool ok=apply_control(o,&mode_conflict); cJSON_Delete(o);
+    if(mode_conflict){
+        httpd_resp_set_status(req,"409 Conflict");
+        return httpd_resp_sendstr(req,"Ladebetrieb inzwischen geaendert. Aktuelle Auswahl pruefen und erneut versuchen.");
+    }
 
     if(!ok) return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"Befehl abgelehnt. Modus, Ladeleistung, Akkuwerte und Neustartmeldung pruefen.");
 
@@ -2675,7 +2840,7 @@ static const field_t fields[]={
     FIELD(zero_feed_enabled,'b'),FIELD(house_meter_type,'s'),FIELD(house_meter_host,'s'),FIELD(zero_reserve_w,'f'),FIELD(xemex_coils,'u'),FIELD(wallbox_meter_type,'s'),FIELD(meter_baud,'i'),FIELD(meter_format,'u'),FIELD(house_power_path,'s'),FIELD(mqtt_state_json,'b'),FIELD(battery_protect,'b'),FIELD(battery_reserve_soc,'f'),FIELD(battery_cloud_limit_w,'f'),FIELD(battery_assist_limit_w,'f'),FIELD(phase_switch_enabled,'b'),FIELD(phase_feedback_source,'u'),FIELD(phase_voltage_protocol,'u'),FIELD(phase_voltage_host,'s'),
     FIELD(expert_mode,'b'),FIELD(basic_mode,'b'),FIELD(pv_allocation_enabled,'b'),FIELD(pv_priority,'u'),FIELD(pv_house_priority_w,'f'),FIELD(pv_car_priority_w,'f'),FIELD(control_status_visible,'b'),FIELD(vehicle_soc_enabled,'b'),FIELD(external_mode_input_enabled,'b'),FIELD(evu_input_enabled,'b'),
     FIELD(evu_limit_a,'f'),FIELD(grid_guard_enabled,'b'),
-    FIELD(grid_backup_enabled,'b'),FIELD(shell_native_fallback,'b'),
+    FIELD(grid_backup_enabled,'b'),FIELD(shell_native_fallback,'b'),FIELD(plug_autostart_enabled,'b'),FIELD(plug_autostart_mode,'u'),
     FIELD(xemex_tx_pin,'i'),FIELD(xemex_rx_pin,'i'),FIELD(house_tx_pin,'i'),FIELD(house_rx_pin,'i'),
     FIELD(external_mode_input_pin,'i'),FIELD(evu_input_pin,'i'),FIELD(relay1_pin,'i'),
     FIELD(status_led_pin,'i'),
@@ -2769,6 +2934,8 @@ static esp_err_t config_apply(httpd_req_t *req,cJSON *o,bool restore) {
     bool restore_http_present=cJSON_HasObjectItem(o,"shell_http_control_enabled");
     bool restore_backup_present=cJSON_HasObjectItem(o,"grid_backup_enabled");
     bool restore_native_present=cJSON_HasObjectItem(o,"shell_native_fallback");
+    bool preferred_mode_given=cJSON_HasObjectItem(o,"plug_autostart_mode");
+    if(restore){next.plug_autostart_enabled=true;next.plug_autostart_mode=MODE_MANUAL;}
     char invalid_field[64]={0};
 
     for(cJSON *i=o->child;i && valid;i=i->next) {
@@ -2895,6 +3062,12 @@ static esp_err_t config_apply(httpd_req_t *req,cJSON *o,bool restore) {
     LOCK();bool http_conflict=next.shell_http_control_enabled&&evcc_control.configured;UNLOCK();
     if(http_conflict)return config_field_error(req,"shell_http_control_enabled","evcc zuerst deaktivieren.");
     if(next.shell_http_control_enabled&&!next.shell_setup_host[0])return config_field_error(req,"shell_setup_host","IP-Adresse der Shell-Wallbox eintragen.");
+    if(next.plug_autostart_mode!=MODE_MANUAL&&next.plug_autostart_mode!=MODE_PV)
+        return config_field_error(req,"plug_autostart_mode","Ungueltige Ladeart fuer den Autostart.");
+    if(next.plug_autostart_mode==MODE_PV && (next.basic_mode || !next.zero_feed_enabled)){
+        if(preferred_mode_given && !restore)return config_field_error(req,"plug_autostart_mode","PV-Ueberschussladen zuerst aktivieren.");
+        next.plug_autostart_mode=MODE_MANUAL;
+    }
     next.reserved_http_meter_enabled=false;next.reserved_http_meter_host[0]=0;next.reserved_feedback_source=0;
     next.house_meter_password[0]=0;next.wallbox_meter_password[0]=0;
 
@@ -3059,7 +3232,11 @@ static esp_err_t config_apply(httpd_req_t *req,cJSON *o,bool restore) {
         if(meter_changed){wallbox_meter_revision++;meter_at=actual_at=power_at=0;wallbox_voltage.at=0;personal_sync_locked(now_ms());}
         if(house_network_changed){house_meter_revision++;house_power_at=house_current_at=pv_at=0;}
         if(manual_limits_changed){memset(&manual_filter,0,sizeof(manual_filter));memset(&current_calibration,0,sizeof(current_calibration));}
-        if(shell_source_changed){shell_active_host[0]=0;shell_limits_at=0;evcc_poll_generation++;}
+        if(settings.plug_autostart_enabled!=saved_settings.plug_autostart_enabled)evcc_poll_generation++;
+        if(shell_source_changed){
+            shell_active_host[0]=0;shell_limits_at=0;evcc_poll_generation++;
+            if(!evcc_control.configured){evcc_shell_at=0;evcc_shell_http_code=0;phase_idle_unplugged_at=0;}
+        }
         /* Measurements belong to a source. A new source must supply its own
            fresh reading before it participates in PV/battery regulation. */
         if(huawei_battery_changed)battery_soc_at=battery_charge_at=battery_discharge_at=0;
@@ -3685,9 +3862,10 @@ static void wifi_event(void *arg,esp_event_base_t base,int32_t id,void *data) {
         LOCK();
         int64_t now=now_ms();
         if(wifi_online)arm_wired_backup_locked(now);
-        if(wifi_online&&settings.shell_http_control_enabled){
-            shell_http_network_lost(&http_regulator,now);
+        if(wifi_online){
+            if(settings.shell_http_control_enabled)shell_http_network_lost(&http_regulator,now);
             evcc_poll_generation++;evcc_shell_at=0;evcc_shell_http_code=0;
+            phase_idle_unplugged_at=0;
         }
         if(wifi_online&&settings.phase_switch_enabled&&phase_shelly_remote()){
             phase_shelly_disconnect_locked(now);

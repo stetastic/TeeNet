@@ -28,6 +28,9 @@ static bool phase_mqtt_motion_complete_locked(uint8_t goal,int64_t now){(void)go
 static unsigned evcc_desired_phases(const void *unused,unsigned active){(void)unused;return evcc_control.enabled?evcc_control.phases:active;}
 static float phase_surplus_w_locked(int64_t now){(void)now;return 3300;}
 static bool phase_test_active;static bool phase_config_saving,reboot_required;static uint8_t phase_test_goal;
+static bool vehicle_present=true,phase_mqtt_pending;
+static bool phase_single_allowed_locked(int64_t now){(void)now;return vehicle_present||phase_test_active;}
+static void phase_rearm_on_connection_locked(int64_t now){(void)now;}
 static void phase_test_end_locked(void){phase_test_active=false;}
 #include "phase_voltage.h"
 static phase_voltage_proof_t phase_voltage;
@@ -59,6 +62,7 @@ static void fixture(unsigned phases){
     phase_startup=phase_idle_inhibit=restarting=ota_in_progress=false;phase_gpio_ready=wifi_online=true;
     phase_shelly_at=phase_shelly_config_at=1000;phase_shelly_command_at=0;phase_shelly_config_ok=true;
     phase_shelly_pending=phase_shelly_uncertain=phase_shelly_restart_prepared=phase_shelly_have_uptime=false;
+    vehicle_present=true;
     phase_shelly_rechecking=false;phase_shelly_recheck_at=0;
     memset(&phase_voltage,0,sizeof(phase_voltage));float volts[3]={230,phases==3?230:0,phases==3?230:0};phase_voltage_sample(&phase_voltage,volts,true,500);phase_voltage_sample(&phase_voltage,volts,true,1000);phase_shelly_uptime=0;phase_shelly_feedback_value=feedback(phases,false,100);pulses=0;
     memset(&evcc_control,0,sizeof(evcc_control));memset(&pv_control,0,sizeof(pv_control));
@@ -327,6 +331,15 @@ int main(void){
     assert(!shelly_phase_feedback("{\"switch:0\":{\"id\":0,\"output\":true}}",&parsed));
     char path[96];assert(shelly_output_path(path,sizeof(path),"Set",0,true));
     assert(strstr(path,"on=true")&&!strstr(path,"toggle"));
+    /* Vehicle detection can change between queueing and sending a Shelly command. */
+    fixture(3);settings.phase_feedback_source=2;settings.phase_feedback_enabled=false;settings.manual_phases=1;
+    step(2000,0,0,3,false);step(3000,0,0,3,false);step(4000,0,0,3,false);
+    actual_at=meter_at=wallbox_at=last_sent_current_at=simulated_clock=12000;
+    assert(phase_shelly_receive_locked(&(shelly_phase_feedback_t){.uptime=112,.has_uptime=true},true,12000));
+    phase_step_locked(12000);assert(phase_state==PHASE_MOVING&&phase_shelly_pending);
+    vehicle_present=false;assert(!phase_shelly_take_command_locked(12000));
+    phase_step_locked(12000);assert(phase_state==PHASE_READY&&!phase_shelly_pending&&!phase_shelly_inflight&&settings.enabled);
+    simulated_clock=0;
     /* Absolute ESC226 outputs: one verified command per change, no toggle pulse. */
     fixture(3);settings.phase_feedback_source=2;settings.phase_feedback_enabled=false;settings.manual_phases=1;
     assert(settings_valid(&settings));gpio_reads=0;

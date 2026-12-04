@@ -116,6 +116,7 @@ static int64_t house_meter_ttl(void){return EMS_HOUSE_TTL;}
 static bool wallbox_meter_hold_locked(int64_t now){(void)now;return false;}
 static bool feedback_ready(int64_t now){return meter_ready&&fresh(now,actual_at,wallbox_meter_ttl());}
 static float target_locked(int64_t now){(void)now;return settings.enabled?settings.manual_current_a:0;}
+static float vehicle_phase_surplus_locked(float watts){return vehicle_plan.active&&charge_plan.active?fminf(watts,vehicle_plan.maximum_kw*1000):watts;}
 static bool house_power_capable(void){return strcmp(settings.house_meter_type,"xemex")!=0;}
 static bool house_currents_ready_locked(int64_t now){return house_phase_currents_ready(true,house_a,now,house_current_at);}
 static void grid_guard_report_locked(int64_t now,float reported[3]){grid_guard_report(&settings,house_currents_ready_locked(now),house_a,reported);}
@@ -186,6 +187,7 @@ static measured_t measure(bool token,bool diagnostics,bool legacy){
 static void fixture(unsigned scenario){
     wired_backup=false;
     settings_defaults(&settings);expert_defaults(&expert_saved);assert(expert_activate(&expert_saved));
+    settings.plug_autostart_mode=scenario%2?MODE_MANUAL:MODE_PV;
     clock_ms=120000;clock_valid=signal_valid=true;fixture_wifi_mode=WIFI_MODE_STA;
     settings.enabled=true;settings.mode=MODE_MANUAL;settings.manual_current_a=10;settings.vehicle_soc_enabled=settings.pv_display_enabled=true;
     settings.battery_protect=true;settings.grid_guard_enabled=true;settings.shell_limits_auto=true;
@@ -258,6 +260,9 @@ static void compare(const measured_t *full,const measured_t *compact,bool token)
     assert(missing>=sizeof(omitted)/sizeof(*omitted));
     assert((cJSON_GetObjectItemCaseSensitive(a,"token")!=NULL)==token);
     assert((cJSON_GetObjectItemCaseSensitive(b,"token")!=NULL)==token);
+    cJSON *preference=cJSON_GetObjectItemCaseSensitive(b,"preferred_mode");
+    if(token)assert(cJSON_IsString(preference)&&!strcmp(preference->valuestring,mode_name(settings.plug_autostart_mode)));
+    else assert(!preference);
     if(token)assert(!strcmp(cJSON_GetObjectItemCaseSensitive(b,"token")->valuestring,csrf_token));
     assert(cJSON_IsBool(cJSON_GetObjectItemCaseSensitive(b,"enabled")));
     assert(!strcmp(cJSON_GetObjectItemCaseSensitive(b,"app_elf_sha256")->valuestring,
@@ -358,6 +363,35 @@ static void test_snapshot_clock_interleave(void){
 }
 int main(void){
     cJSON_Hooks hooks={tracked_alloc,tracked_free};cJSON_InitHooks(&hooks);
+    for(unsigned diagnostics=0;diagnostics<2;diagnostics++){
+        fixture(0);settings.enabled=false;settings.basic_mode=false;settings.zero_feed_enabled=true;
+        evcc_control.configured=false;charge_guard.latched=false;settings.phase_switch_enabled=false;
+        settings.battery_protect=settings.grid_guard_enabled=false;settings.fixed_charge_phases=settings.charge_phases=3;
+        settings.zero_reserve_w=0;house_power_w=-9000;
+        memset(actual_a,0,sizeof(actual_a));wallbox_w=0;
+        for(unsigned sample=0;sample<8;sample++){
+            if(sample==1){
+                settings.battery_protect=true;battery_start_use=true;settings.battery_assist_limit_w=4000;
+                battery_discharge_w=1488;battery_charge_w=0;house_power_w=-5;pv_generation_w=1;
+            }else if(sample==2){
+                house_power_w=-9000;battery_discharge_w=0;pv_generation_at=0;
+            }else if(sample==3)house_power_at=0;
+            else if(sample==4){house_power_at=clock_ms;actual_a[2]=8;}
+            else if(sample==5){
+                actual_at=0;settings.shell_http_control_enabled=true;
+                evcc_shell.http_control.car_charging=true;
+            }else if(sample==6)evcc_shell.http_control.car_charging=false;
+            else if(sample==7){settings.battery_protect=true;battery_discharge_at=0;}
+            cJSON *o=status_json_profile(false,diagnostics);
+            const cJSON *kw=cJSON_GetObjectItemCaseSensitive(o,"pv_preview_kw");
+            const cJSON *phases=cJSON_GetObjectItemCaseSensitive(o,"pv_preview_phases");
+            if(sample==3||sample==4||sample==5||sample==7){assert(cJSON_IsNull(kw)&&cJSON_IsNull(phases));}
+            else if(sample==1){assert(cJSON_IsNumber(kw)&&kw->valuedouble==0&&cJSON_IsNull(phases));}
+            else {assert(cJSON_IsNumber(kw)&&fabs(kw->valuedouble-9)<.001&&phases->valueint==3);}
+            assert(cJSON_GetObjectItemCaseSensitive(o,"target_current_a")->valuedouble==0&&!settings.enabled);
+            cJSON_Delete(o);
+        }
+    }
     test_snapshot_clock_interleave();
     test_mqtt_snapshot();
     test_mqtt_fallback_setpoint();
