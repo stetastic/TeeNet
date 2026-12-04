@@ -18,9 +18,6 @@ Optional: Shelly 3EM als Wallbox-Zähler, Hausanschlusszähler für PV-Laden und
 ## Neu in 1.30
 
 - Schnellere Regelung von 11 auf 6 kW in 31 statt bisher 66 Sekunden.
-
-**Außerdem in 1.30**
-
 - Beim Einstecken kann die Ladung automatisch mit der zuletzt auf der Übersicht gewählten Betriebsart starten. Der Autostart ist standardmäßig aktiv. Ein manueller Stopp gilt bis zum nächsten Einstecken.
 - Die Übersicht zeigt beim PV-Überschussladen den automatischen Sollwert. Unter „Verbrauch“ lassen sich Soll- und Istleistung der Ladesitzung als Kurven vergleichen.
 - Eine geöffnete Wallbox-Kachel lässt sich jetzt auch über den Reiter **Übersicht** schließen.
