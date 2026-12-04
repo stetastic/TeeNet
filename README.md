@@ -23,8 +23,6 @@ Optional: Shelly 3EM als Wallbox-Zähler, Hausanschlusszähler für PV-Laden und
 | --- | ---: | ---: |
 | Zeit bis dauerhaft im Zielbereich (Median) | 66,4 s | 30,6 s |
 
-Gemessen am Mercedes GLB mit je drei Rücksprüngen pro Variante. Als eingeregelt zählt der erste Messwert, ab dem die Leistung mindestens 20 Sekunden und bis zum Ende der Messung zwischen 5,8 und 6,2 kW blieb. Die Zeitangaben beziehen sich auf den Sollwertwechsel. Alle sechs Rücksprünge liefen ohne Ladeunterbrechung.
-
 **Außerdem in 1.30**
 
 - Beim Einstecken kann die Ladung automatisch mit der zuletzt auf der Übersicht gewählten Betriebsart starten. Der Autostart ist standardmäßig aktiv. Ein manueller Stopp gilt bis zum nächsten Einstecken.
